@@ -1,0 +1,12 @@
+bin/
+obj/
+dist/
+dist-standalone/
+dist_standalone/
+seeds_log/
+.vs/
+.vscode/
+*.user
+*.suo
+*.log
+*.pdb

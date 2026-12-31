@@ -1,0 +1,81 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!-- Canvas & Surfaces (Architectural Paper / Neutral Gray) -->
+  <SolidColorBrush x:Key="BgCanvas" Color="#F3F3F5"/>
+  <SolidColorBrush x:Key="BgTitleBar" Color="#EAEAEF"/>
+  <SolidColorBrush x:Key="BgCard" Color="#FFFFFF"/>
+  <SolidColorBrush x:Key="BgSubtle" Color="#F7F7F9"/>
+  <SolidColorBrush x:Key="BgElevated" Color="#FFFFFF"/>
+  <SolidColorBrush x:Key="BgHover" Color="#ECECF0"/>
+  <SolidColorBrush x:Key="BgSelected" Color="#E2EAF3"/>
+  <SolidColorBrush x:Key="BgSelectedStrong" Color="#C9D9EC"/>
+  <SolidColorBrush x:Key="BgInput" Color="#FFFFFF"/>
+  <SolidColorBrush x:Key="BgChip" Color="#F2F2F5"/>
+
+  <!-- Borders -->
+  <SolidColorBrush x:Key="BorderDefault" Color="#D6D6DD"/>
+  <SolidColorBrush x:Key="BorderSubtle" Color="#E6E6EC"/>
+  <SolidColorBrush x:Key="BorderFocus" Color="#375A85"/>
+
+  <!-- Text -->
+  <SolidColorBrush x:Key="TextPrimary" Color="#18181B"/>
+  <SolidColorBrush x:Key="TextSecondary" Color="#52525B"/>
+  <SolidColorBrush x:Key="TextMuted" Color="#71717A"/>
+  <SolidColorBrush x:Key="TextOnAccent" Color="#FFFFFF"/>
+
+  <!-- Brand Accent -->
+  <SolidColorBrush x:Key="Accent" Color="#375A85"/>
+  <SolidColorBrush x:Key="AccentHover" Color="#2C4A6E"/>
+  <SolidColorBrush x:Key="AccentPressed" Color="#223A57"/>
+  <SolidColorBrush x:Key="AccentSoft" Color="#EDF2F8"/>
+  <SolidColorBrush x:Key="AccentSoftBorder" Color="#B6C8DF"/>
+
+  <!-- Semantic -->
+  <SolidColorBrush x:Key="SuccessText" Color="#166534"/>
+  <SolidColorBrush x:Key="SuccessBg" Color="#F0F7F2"/>
+  <SolidColorBrush x:Key="SuccessBorder" Color="#B7D7C2"/>
+
+  <SolidColorBrush x:Key="WarningText" Color="#92540A"/>
+  <SolidColorBrush x:Key="WarningBg" Color="#FBF6EC"/>
+  <SolidColorBrush x:Key="WarningBorder" Color="#E5CFA3"/>
+
+  <SolidColorBrush x:Key="DangerText" Color="#9F1239"/>
+  <SolidColorBrush x:Key="DangerBg" Color="#FBF1F3"/>
+  <SolidColorBrush x:Key="DangerBorder" Color="#E5B6C1"/>
+  <SolidColorBrush x:Key="DangerSolid" Color="#B42336"/>
+  <SolidColorBrush x:Key="DangerSolidHover" Color="#991B2C"/>
+
+  <!-- Rarity Tags -->
+  <SolidColorBrush x:Key="RarityExclText" Color="#5B21B6"/>
+  <SolidColorBrush x:Key="RarityExclBg" Color="#F4F1FA"/>
+  <SolidColorBrush x:Key="RarityExclBorder" Color="#D2C4EA"/>
+
+  <SolidColorBrush x:Key="RaritySsrText" Color="#92540A"/>
+  <SolidColorBrush x:Key="RaritySsrBg" Color="#FBF6EC"/>
+  <SolidColorBrush x:Key="RaritySsrBorder" Color="#E5C891"/>
+
+  <SolidColorBrush x:Key="RaritySrText" Color="#1D5D87"/>
+  <SolidColorBrush x:Key="RaritySrBg" Color="#EFF5FA"/>
+  <SolidColorBrush x:Key="RaritySrBorder" Color="#B9D2E6"/>
+
+  <SolidColorBrush x:Key="RarityRText" Color="#52525B"/>
+  <SolidColorBrush x:Key="RarityRBg" Color="#F4F4F6"/>
+  <SolidColorBrush x:Key="RarityRBorder" Color="#D4D4DC"/>
+
+  <!-- Map Type Tags -->
+  <SolidColorBrush x:Key="MapForkText" Color="#3730A3"/>
+  <SolidColorBrush x:Key="MapForkBg" Color="#F0F1FA"/>
+  <SolidColorBrush x:Key="MapBossText" Color="#991B1B"/>
+  <SolidColorBrush x:Key="MapBossBg" Color="#FAF0F0"/>
+  <SolidColorBrush x:Key="MapGoldText" Color="#854D0E"/>
+  <SolidColorBrush x:Key="MapGoldBg" Color="#FAF6E8"/>
+  <SolidColorBrush x:Key="MapMhText" Color="#6B21A8"/>
+  <SolidColorBrush x:Key="MapMhBg" Color="#F6F0FA"/>
+  <SolidColorBrush x:Key="MapEnchantText" Color="#115E59"/>
+  <SolidColorBrush x:Key="MapEnchantBg" Color="#EFF8F7"/>
+  <SolidColorBrush x:Key="MapTreasureText" Color="#1D5D87"/>
+  <SolidColorBrush x:Key="MapTreasureBg" Color="#EFF5FA"/>
+
+  <SolidColorBrush x:Key="ScrollThumb" Color="#C8C8D0"/>
+  <SolidColorBrush x:Key="ScrollThumbHover" Color="#9E9EA8"/>
+</ResourceDictionary>

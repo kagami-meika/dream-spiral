@@ -1,0 +1,2412 @@
+using System.Runtime.CompilerServices;
+
+namespace DreamSpiral.Core;
+
+public sealed record FilterItem(string Kind, string Word, int? PtIdx, string DisplayText);
+public sealed record SegSpec(int P, int Q, int M);
+public sealed record RawHit(int SegIdx, string Tag, int Battle, int Pos, int Jpos, int V, int Gv, int? Fv);
+public sealed record CandidatePoint(int Jpos, int V, int Gv, string NameJa, int? Lid, bool IsSsr);
+public sealed record SwallowedPoint(int Jpos, string NameJa, int? Lid);
+
+public sealed record SearchProgress(string Phase, int Pops, int? BestCost, int? BestEndIdx, int Got = 0, int FmkCount = 0, int FwCount = 0);
+
+public sealed class SegmentMapMeta
+{
+    public string Kind { get; init; } = "boss";
+    public int P { get; init; }
+    public int Q { get; init; }
+    public int M { get; init; }
+    public int? ExitFloor { get; init; }
+    public int PMin { get; init; }
+    public int PFree { get; init; }
+    public int? PMinQ { get; init; }
+    public int? PFreeQ { get; init; }
+    public double Detour { get; init; }
+    public int SSym { get; init; }
+    public int SSymPre { get; init; }
+    public int SSymPost { get; init; }
+    public Dictionary<int, int> ForkChoices { get; init; } = new();
+    public List<FloorInfo> Floors { get; init; } = [];
+}
+
+public sealed class AutoPlanRecord
+{
+    public int Cost { get; init; }
+    public int Fields { get; init; }
+    public List<SegSpec> Segs { get; init; } = [];
+    public int EndIdx { get; init; }
+    public List<RawHit> Hits { get; init; } = [];
+    public List<SegmentMapMeta> MapMeta { get; init; } = [];
+    public bool Swallowed { get; init; }
+    public List<SwallowedPoint> SwallowedPts { get; init; } = [];
+    public int Fmatch { get; init; }
+    public List<(string Label, bool Hit)> FwOk { get; init; } = [];
+    public int? NextX { get; init; }
+    public (int P, int M)? NextP { get; init; }
+}
+
+public sealed class AutoRouteResult
+{
+    public bool Ok { get; init; }
+    public string? Msg { get; init; }
+    public int Cost { get; init; }
+    public int Fields { get; init; }
+    public List<SegSpec> Segs { get; init; } = [];
+    public int EndIdx { get; init; }
+    public List<RawHit> Hits { get; init; } = [];
+    public List<SegmentMapMeta> MapMeta { get; init; } = [];
+    public List<AutoPlanRecord> Plans { get; init; } = [];
+    public bool Optimal { get; init; }
+    public int Pops { get; init; }
+    public string ModelConfidence { get; init; } = "placeholder";
+    public bool Gated { get; init; }
+    public int AnchorIdx18 { get; init; }
+    public int AnchorIdx14 { get; init; }
+    public int AnchorFloor { get; init; }
+    public string? AnchorMap { get; init; }
+    public double ElapsedSeconds { get; init; }
+    public bool Cancelled { get; init; }
+}
+
+public sealed class TreePathRecord
+{
+    public RngState S { get; init; }
+    public int Idx { get; init; }
+    public List<int> Route { get; init; } = [];
+    public List<RawHit> Hits { get; init; } = [];
+    public List<RawHit> BossHits { get; init; } = [];
+    public int SsrCount { get; init; }
+    public int SrCount { get; init; }
+    public int RCount { get; init; }
+    public int TotalDrops => SsrCount + SrCount + RCount;
+    public int KthSsrBattle { get; init; }
+}
+
+public sealed class TreeSearchResult
+{
+    public bool Ok { get; init; }
+    public string? Msg { get; init; }
+    public List<TreePathRecord> Paths { get; init; } = [];
+    public int Mult { get; init; }
+    public List<int> YArr { get; init; } = [];
+    public int AnchorIdx { get; init; }
+    public double ElapsedSeconds { get; init; }
+    public bool Cancelled { get; init; }
+}
+
+public sealed record WordHitPoint(int Jpos, int V, int Gv, int? Fv, int DistDraws, int ApproxStamina);
+
+public sealed class WordQueryEntry
+{
+    public string QueryWord { get; init; } = "";
+    public List<int> Lids { get; init; } = [];
+    public List<WordHitPoint> Hits { get; init; } = [];
+    public double AvgNet { get; init; }
+}
+
+public sealed class WordQueryResult
+{
+    public bool Ok { get; init; }
+    public string? Msg { get; init; }
+    public int AnchorIdx { get; init; }
+    public double AvgNet { get; init; }
+    public int Sample { get; init; }
+    public List<WordQueryEntry> Entries { get; init; } = [];
+    public double ElapsedSeconds { get; init; }
+    public bool Cancelled { get; init; }
+}
+
+public sealed record FloorBattleRow(
+    int Floor, string Map, string Type,
+    int KLo, int KExp, int KHi,
+    int PreLo, int PreExp, int PreHi,
+    int CumLo, int CumExp, int CumHi);
+
+public sealed record FloorBattlePlan(
+    List<FloorBattleRow> Rows,
+    int CLo, int CExp, int CHi,
+    int? TopupFloor, int TopupN);
+
+public sealed class RouteEngine
+{
+    public const int ExclLid = -1;
+    private static readonly string[] DarkTypesArr = ["Normal", "Treasure", "RareEnemy", "Enchant"];
+
+    private readonly GameData _data;
+    private readonly MapPredictor _mp;
+    private readonly EncounterBudget _eb;
+    private readonly int _ownThreshold;
+
+    public RouteEngine(GameData data)
+    {
+        _data = data;
+        _mp = new MapPredictor(data);
+        _eb = new EncounterBudget(data);
+        double gen = _data.GenTotal;
+        double own = _data.OwnTotal;
+        int thr = 10001;
+        for (int g = 0; g <= 10000; g++)
+        {
+            if ((g / 10000.0) * (gen + own) >= gen) { thr = g; break; }
+        }
+        _ownThreshold = thr;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool IsOwn(int gv) => gv >= _ownThreshold;
+
+    public static int FamRange(int gv) => gv >= 9500.0 ? 32 : 23;
+
+    public (int? Lid, string Name, string Rank, string Rk2) Resolve(int gv, int? fv, string lang)
+    {
+        if (fv is null)
+            return (null, "专属", "SSR专属", "SSR专属");
+        int? lid;
+        string rank;
+        if (gv < 8800.0)
+        {
+            lid = 331000000 + fv.Value + 1;
+            rank = "R";
+        }
+        else if (gv < 9500.0)
+        {
+            lid = 331000100 + fv.Value + 1;
+            rank = "SR";
+        }
+        else if (gv < 9750.0)
+        {
+            lid = 331000200 + fv.Value + 1;
+            rank = "SSR通用";
+        }
+        else
+        {
+            lid = null;
+            rank = "SSR专属";
+        }
+
+        if (lid is int id && _data.Abilities.TryGetValue(id, out var info))
+        {
+            string disp = _data.NameDisp(id, lang) ?? info.NameJa;
+            return (info.Id, disp, info.Rank, rank);
+        }
+        if (rank == "SSR专属")
+            return (lid, "专属", rank, rank);
+        return (lid, $"id{lid ?? 0}", rank, rank);
+    }
+
+    public static List<FilterItem> ParseFilterItems(string? filterWords)
+    {
+        var items = new List<FilterItem>();
+        if (string.IsNullOrWhiteSpace(filterWords)) return items;
+        var raw = filterWords.Replace('，', ',').Split(',', StringSplitOptions.RemoveEmptyEntries);
+        foreach (var part in raw)
+        {
+            string it = part.Trim();
+            if (string.IsNullOrEmpty(it)) continue;
+            int at = it.LastIndexOf('@');
+            if (at >= 0)
+            {
+                string word = it[..at].Trim();
+                string ptS = it[(at + 1)..].Trim();
+                if (IsIntString(ptS) && int.TryParse(ptS, out int pt))
+                {
+                    string kind = string.IsNullOrEmpty(word) ? "pt" : "both";
+                    string disp = kind == "both" ? $"{word}@{pt}" : pt.ToString();
+                    items.Add(new FilterItem(kind, word, pt, disp));
+                    continue;
+                }
+            }
+            if (IsIntString(it) && int.TryParse(it, out int onlyPt))
+            {
+                items.Add(new FilterItem("pt", "", onlyPt, onlyPt.ToString()));
+                continue;
+            }
+            items.Add(new FilterItem("name", it, null, it));
+        }
+        return items;
+    }
+
+    public static List<(FilterItem Item, int Req)> ParseQuotaItems(string? quotaSpec)
+    {
+        var result = new List<(FilterItem, int)>();
+        if (string.IsNullOrWhiteSpace(quotaSpec)) return result;
+        var parts = quotaSpec.Replace('，', ',').Replace('；', ';').Split([',', ';'], StringSplitOptions.RemoveEmptyEntries);
+        foreach (var raw in parts)
+        {
+            if (result.Count >= 16) break;
+            string s = raw.Trim();
+            if (string.IsNullOrEmpty(s)) continue;
+            string wordPart = s;
+            int req = 1;
+            int sep = s.LastIndexOfAny([':', '：', '=', '*', '×']);
+            if (sep > 0 && sep < s.Length - 1)
+            {
+                string rhs = s[(sep + 1)..].Trim();
+                if (int.TryParse(rhs, out int parsed) && parsed > 0)
+                {
+                    wordPart = s[..sep].Trim();
+                    req = Math.Clamp(parsed, 1, 15);
+                }
+            }
+            var parsedItems = ParseFilterItems(wordPart);
+            if (parsedItems.Count > 0)
+                result.Add((parsedItems[0], req));
+        }
+        return result;
+    }
+
+    private static ulong PackQuotaTarget(int[] reqs)
+    {
+        ulong t = 0;
+        for (int k = 0; k < reqs.Length; k++)
+            t |= ((ulong)(reqs[k] & 0xF)) << (k * 4);
+        return t;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong AddQuotaMask(ulong cur, int mk, int[] reqs)
+    {
+        int m = mk;
+        while (m != 0)
+        {
+            int k = System.Numerics.BitOperations.TrailingZeroCount(m);
+            m &= m - 1;
+            int shift = k * 4;
+            int c = (int)((cur >> shift) & 0xFUL);
+            if (c < reqs[k])
+                cur += 1UL << shift;
+        }
+        return cur;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong MergeQuota(ulong a, ulong b, int[] reqs)
+    {
+        ulong res = 0;
+        for (int k = 0; k < reqs.Length; k++)
+        {
+            int shift = k * 4;
+            int sum = (int)((a >> shift) & 0xFUL) + (int)((b >> shift) & 0xFUL);
+            if (sum > reqs[k]) sum = reqs[k];
+            res |= ((ulong)sum) << shift;
+        }
+        return res;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool QuotaDominates(ulong a, ulong b, int qCount)
+    {
+        for (int k = 0; k < qCount; k++)
+        {
+            int shift = k * 4;
+            if (((a >> shift) & 0xFUL) < ((b >> shift) & 0xFUL)) return false;
+        }
+        return true;
+    }
+
+    private static bool IsIntString(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return false;
+        string t = s.TrimStart('-');
+        return t.Length > 0 && t.All(char.IsDigit);
+    }
+
+    public bool DropFilterOk(RawHit hit, List<FilterItem> items)
+    {
+        if (items.Count == 0) return true;
+        var (lid, _, _, _) = Resolve(hit.Gv, hit.Fv, "cn");
+        var nms = _data.NamesAll(lid);
+        foreach (var it in items)
+        {
+            if (it.Kind == "name")
+            {
+                if (nms.Any(x => x.Contains(it.Word, StringComparison.Ordinal))) return true;
+            }
+            else if (it.Kind == "pt")
+            {
+                if (hit.Jpos == it.PtIdx) return true;
+            }
+            else if (it.Kind == "both")
+            {
+                if (hit.Jpos == it.PtIdx && nms.Any(x => x.Contains(it.Word, StringComparison.Ordinal))) return true;
+            }
+        }
+        return false;
+    }
+
+    public int FwMaskOf(int jpos, string nmJa, int? lid, List<FilterItem> fw)
+    {
+        if (fw.Count == 0) return 0;
+        var nms = lid.HasValue ? _data.NamesAll(lid) : [nmJa];
+        if (lid.HasValue && nms.Count == 0 && !string.IsNullOrEmpty(nmJa)) nms.Add(nmJa);
+        int mask = 0;
+        for (int k = 0; k < fw.Count; k++)
+        {
+            var it = fw[k];
+            if (it.Kind == "pt")
+            {
+                if (jpos == it.PtIdx) mask |= 1 << k;
+            }
+            else if (it.Kind == "name")
+            {
+                if (nms.Any(x => x.Contains(it.Word, StringComparison.Ordinal))) mask |= 1 << k;
+            }
+            else if (it.Kind == "both")
+            {
+                if (jpos == it.PtIdx && nms.Any(x => x.Contains(it.Word, StringComparison.Ordinal))) mask |= 1 << k;
+            }
+        }
+        return mask;
+    }
+
+    private (uint[] Ws, int[] Vv, List<CandidatePoint> Pts) PrecomputeStream(RngState s18, int idx0, int scan)
+    {
+        var ws = new uint[scan];
+        var vv = new int[scan];
+        RngState s = s18;
+        for (int i = 0; i < scan; i++)
+        {
+            s = s.Fwd();
+            uint w = s.W;
+            ws[i] = w;
+            vv[i] = RngState.Range10000(w);
+        }
+        int ownThr = _ownThreshold;
+        var pts = new List<CandidatePoint>(scan / 20);
+        for (int i = 0; i < scan - 2; i++)
+        {
+            int v = vv[i];
+            if (v >= 500) continue;
+            int gv = vv[i + 1];
+            int? lid;
+            string nm;
+            bool isSsr;
+            if (gv >= 9500)
+            {
+                if (gv >= ownThr)
+                {
+                    lid = null;
+                    nm = "SSR专属";
+                }
+                else
+                {
+                    int fv = RngState.Range32(ws[i + 2]);
+                    lid = 331000200 + fv + 1;
+                    nm = _data.NameJp(lid) ?? $"id{lid}";
+                }
+                isSsr = true;
+            }
+            else if (gv >= 8800)
+            {
+                int fv = RngState.Range23(ws[i + 2]);
+                lid = 331000100 + fv + 1;
+                nm = _data.NameJp(lid) ?? $"id{lid}";
+                isSsr = false;
+            }
+            else
+            {
+                int fv = RngState.Range23(ws[i + 2]);
+                lid = 331000000 + fv + 1;
+                nm = _data.NameJp(lid) ?? $"id{lid}";
+                isSsr = false;
+            }
+            pts.Add(new CandidatePoint(idx0 + i + 1, v, gv, nm, lid, isSsr));
+        }
+        return (ws, vv, pts);
+    }
+
+    private readonly record struct SimState(int Idx, int Got, int Flt, ulong Fmk, bool HitEnd);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private SimState StepRound(SimState st, int drawsPerRound, int rate, int[] vv, int[] maskA, int n1, int baseIdx, bool useWhitelist, int[]? quotaReqs)
+    {
+        if (st.HitEnd) return st;
+        int i = st.Idx;
+        int got = st.Got, flt = st.Flt;
+        ulong fmk = st.Fmk;
+        int ownThr = _ownThreshold;
+        for (int k = 0; k < drawsPerRound; k++)
+        {
+            i += 1;
+            int o = i - baseIdx;
+            if (o >= n1) return new SimState(i, got, flt, fmk, true);
+            if (vv[o] < rate)
+            {
+                int go = o + 1;
+                if (go >= n1) go = n1 - 1;
+                int g = vv[go];
+                i += 1;
+                if (g < ownThr) i += 1;
+                int mk = maskA[o];
+                if (quotaReqs != null)
+                {
+                    if (mk != 0)
+                    {
+                        flt += 1;
+                        fmk = AddQuotaMask(fmk, mk, quotaReqs);
+                    }
+                }
+                else if (useWhitelist)
+                {
+                    if (mk != 0)
+                    {
+                        got += 1;
+                        flt += 1;
+                    }
+                }
+                else
+                {
+                    if (g >= 9500) got += 1;
+                }
+            }
+        }
+        return new SimState(i, got, flt, fmk, false);
+    }
+
+    private (int EndIdx, int Got, int Flt, ulong Fmk) SimFast(
+        int i0, int pre, int q, int m,
+        int[] vv, uint[] ws, int[] maskA, int n1, int baseIdx, bool useWhitelist, int[]? quotaReqs)
+    {
+        int i = i0;
+        int got = 0, flt = 0;
+        ulong fmk = 0;
+        int rounds = pre + 1 + q;
+        int drawsPerRound = 6 * m;
+        int ownThr = _ownThreshold;
+        for (int rnd = 0; rnd < rounds; rnd++)
+        {
+            int rate = rnd != pre ? 100 : 500;
+            for (int k = 0; k < drawsPerRound; k++)
+            {
+                i += 1;
+                int o = i - baseIdx;
+                if (o >= n1) return (i, got, flt, fmk);
+                if (vv[o] < rate)
+                {
+                    int go = o + 1;
+                    if (go >= n1) go = n1 - 1;
+                    int g = vv[go];
+                    i += 1;
+                    if (g < ownThr) i += 1;
+                    int mk = maskA[o];
+                    if (quotaReqs != null)
+                    {
+                        if (mk != 0)
+                        {
+                            flt += 1;
+                            fmk = AddQuotaMask(fmk, mk, quotaReqs);
+                        }
+                    }
+                    else if (useWhitelist)
+                    {
+                        if (mk != 0)
+                        {
+                            got += 1;
+                            flt += 1;
+                        }
+                    }
+                    else
+                    {
+                        if (g >= 9500) got += 1;
+                    }
+                }
+            }
+        }
+        return (i, got, flt, fmk);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int BisectRight(List<int> sorted, int value)
+    {
+        int lo = 0, hi = sorted.Count;
+        while (lo < hi)
+        {
+            int mid = (lo + hi) >> 1;
+            if (sorted[mid] <= value) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
+
+    private readonly record struct ParetoEntry(int Got, int Fpts, ulong Fmk, int Cost, int Idx)
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Dominates(ParetoEntry v, int qCount) =>
+            Got >= v.Got && Fpts >= v.Fpts && QuotaDominates(Fmk, v.Fmk, qCount) && Cost <= v.Cost && Idx >= v.Idx;
+    }
+
+    private readonly record struct ArHeapKey(int F2, int Flb2, int Cost, int Fields, int CurIdx, int CurI14, int CurFloor, int Cnt) : IComparable<ArHeapKey>
+    {
+        public int CompareTo(ArHeapKey o)
+        {
+            int c = F2.CompareTo(o.F2); if (c != 0) return c;
+            c = Flb2.CompareTo(o.Flb2); if (c != 0) return c;
+            c = Cost.CompareTo(o.Cost); if (c != 0) return c;
+            c = Fields.CompareTo(o.Fields); if (c != 0) return c;
+            c = CurIdx.CompareTo(o.CurIdx); if (c != 0) return c;
+            c = CurI14.CompareTo(o.CurI14); if (c != 0) return c;
+            c = CurFloor.CompareTo(o.CurFloor); if (c != 0) return c;
+            return Cnt.CompareTo(o.Cnt);
+        }
+    }
+
+    private readonly record struct ApHeapKey(int F2, int Flb2, int Cost, int Fields, int CurIdx, int Got, int Fpts, ulong Fmk) : IComparable<ApHeapKey>
+    {
+        public int CompareTo(ApHeapKey o)
+        {
+            int c = F2.CompareTo(o.F2); if (c != 0) return c;
+            c = Flb2.CompareTo(o.Flb2); if (c != 0) return c;
+            c = Cost.CompareTo(o.Cost); if (c != 0) return c;
+            c = Fields.CompareTo(o.Fields); if (c != 0) return c;
+            c = CurIdx.CompareTo(o.CurIdx); if (c != 0) return c;
+            c = Got.CompareTo(o.Got); if (c != 0) return c;
+            c = Fpts.CompareTo(o.Fpts); if (c != 0) return c;
+            return Fmk.CompareTo(o.Fmk);
+        }
+    }
+
+    private sealed record SegLink(SegSpec Seg, SegLink? Prev, int Count)
+    {
+        public static List<SegSpec> Materialize(SegLink? link)
+        {
+            if (link == null) return [];
+            var arr = new SegSpec[link.Count];
+            var cur = link;
+            for (int i = link.Count - 1; i >= 0; i--)
+            {
+                arr[i] = cur!.Seg;
+                cur = cur.Prev;
+            }
+            return [.. arr];
+        }
+    }
+
+    private sealed record ArNode(int Cost, int Fields, int CurIdx, int CurI14, int CurFloor, int Got, int Fpts, ulong Fmk, SegLink? Segs, RngState CurS);
+    private sealed record ApNode(int Cost, int Fields, int CurIdx, int Got, int Fpts, ulong Fmk, SegLink? Segs);
+
+    private readonly record struct MapCheckResult(
+        bool Ok, int Idx14, int PMin, int PFree, int PMinQ, int PFreeQ,
+        int? ExitFloor, double Detour, int? SupPre, int? SupPost,
+        int SSymPre, int SSymPost, RngState S14);
+
+    private readonly record struct BossMapTemplate(
+        bool ChainOk, bool PostOk, int Idx14, RngState S14, int? ExitFloor,
+        int PrePMin, int PrePFree, int? PreSupMax, int SSymPre,
+        int PostPMin, int PostPFree, int? PostSupMax, int SSymPost);
+
+    private struct StepEntry
+    {
+        public int NextIdx;
+        public byte Got;
+        public byte Flt;
+        public byte Flags; // bit 0: valid, bit 1: oob
+        public ulong Fmk;
+    }
+
+    private sealed class RoundStepCache
+    {
+        private readonly RouteEngine _owner;
+        private readonly int _idx0;
+        private readonly int _baseIdx;
+        private readonly int _n1;
+        private readonly int[] _vv;
+        private readonly int[] _maskA;
+        private readonly bool _useWhitelist;
+        private readonly int[]? _quotaReqs;
+        private readonly StepEntry[]?[] _tables = new StepEntry[10][];
+
+        public RoundStepCache(
+            RouteEngine owner, int idx0, int baseIdx, int n1,
+            int[] vv, int[] maskA, bool useWhitelist, int[]? quotaReqs)
+        {
+            _owner = owner;
+            _idx0 = idx0;
+            _baseIdx = baseIdx;
+            _n1 = n1;
+            _vv = vv;
+            _maskA = maskA;
+            _useWhitelist = useWhitelist;
+            _quotaReqs = quotaReqs;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public SimState Advance(SimState prev, int mult, bool isBoss)
+        {
+            if (prev.HitEnd) return prev;
+            int off = prev.Idx - _idx0;
+            if ((uint)off > (uint)_n1)
+                return _owner.StepRound(prev, 6 * mult, isBoss ? 500 : 100, _vv, _maskA, _n1, _baseIdx, _useWhitelist, _quotaReqs);
+
+            int slot = (mult - 1) * 2 + (isBoss ? 1 : 0);
+            var arr = _tables[slot];
+            if (arr == null)
+            {
+                arr = new StepEntry[_n1 + 1];
+                _tables[slot] = arr;
+            }
+
+            ref var e = ref arr[off];
+            if ((e.Flags & 1) == 0)
+            {
+                var delta = _owner.StepRound(new SimState(prev.Idx, 0, 0, 0, false), 6 * mult, isBoss ? 500 : 100, _vv, _maskA, _n1, _baseIdx, _useWhitelist, _quotaReqs);
+                e.NextIdx = delta.Idx;
+                e.Got = (byte)Math.Min(delta.Got, 255);
+                e.Flt = (byte)Math.Min(delta.Flt, 255);
+                e.Fmk = delta.Fmk;
+                e.Flags = (byte)(1 | (delta.HitEnd ? 2 : 0));
+            }
+
+            ulong fmk2 = _quotaReqs != null ? MergeQuota(prev.Fmk, e.Fmk, _quotaReqs) : 0UL;
+            return new SimState(e.NextIdx, prev.Got + e.Got, prev.Flt + e.Flt, fmk2, (e.Flags & 2) != 0);
+        }
+    }
+
+    public AutoRouteResult AutoRoutePlan(
+        FullAnchor anchorCtx,
+        EncounterModel? model = null,
+        int targetN = 1,
+        string? filterWords = null,
+        int maxFields = 200,
+        int segMax = 20,
+        IEnumerable<int>? multSet = null,
+        int nodeBudget = 20000,
+        int collectPlans = 5,
+        int? firstM = null,
+        int? firstLen = null,
+        IProgress<SearchProgress>? progress = null,
+        CancellationToken ct = default,
+        Action<AutoPlanRecord>? onPlanFound = null,
+        int preNodeBudget = 0,
+        string? quotaSpec = null)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        model ??= _data.Model;
+        bool gated = model.Confidence != "final";
+
+        if (anchorCtx.S18 == null)
+            return new AutoRouteResult { Ok = false, Msg = "未找到本地种子(stream18) — 请先打一场梦幻螺旋并读取", Gated = gated, ModelConfidence = model.Confidence };
+        if (anchorCtx.S14 == null)
+            return new AutoRouteResult { Ok = false, Msg = "本地存档无 stream14(地图流) — 无法做地图推演", Gated = gated, ModelConfidence = model.Confidence };
+
+        RngState s18 = anchorCtx.S18.State;
+        int idx0 = anchorCtx.S18.Idx;
+        RngState s14_0 = anchorCtx.S14.State;
+        int idx14_0 = anchorCtx.S14.Idx;
+        int floor0 = anchorCtx.FieldNum;
+        string? map0 = anchorCtx.MapId;
+
+        if (floor0 > 0 && string.IsNullOrEmpty(map0))
+            return new AutoRouteResult { Ok = false, Msg = "迷宫内起点但无法确定当前地图(_masterExpeditionFieldId 未映射) — 出迷宫后重试", Gated = gated, ModelConfidence = model.Confidence };
+
+        var quotaItems = ParseQuotaItems(quotaSpec);
+        bool quotaMode = quotaItems.Count > 0;
+        var fw = quotaMode ? quotaItems.Select(x => x.Item).ToList() : ParseFilterItems(filterWords);
+        int fwN = fw.Count;
+        int[]? quotaReqs = quotaMode ? quotaItems.Select(x => x.Req).ToArray() : null;
+        ulong quotaTarget = quotaMode ? PackQuotaTarget(quotaReqs!) : 0UL;
+        int qCount = quotaMode ? fwN : 0;
+        bool useWhitelist = !quotaMode && fwN > 0;
+        if (!quotaMode && targetN <= 0)
+            return new AutoRouteResult { Ok = false, Msg = "目标数量必须 ≥ 1", Gated = gated, ModelConfidence = model.Confidence };
+
+        var mset = (multSet ?? [1, 2, 3, 4, 5]).Where(m => m >= 1 && m <= 5).Distinct().Order().ToArray();
+        if (mset.Length == 0)
+            return new AutoRouteResult { Ok = false, Msg = "倍率集合为空", Gated = gated, ModelConfidence = model.Confidence };
+
+        int SegCap(int p) => segMax + (p >= 14 ? 1 : 0);
+
+        var segOpts = new List<SegSpec>();
+        for (int p = 1; p <= segMax; p++)
+        {
+            int qMax = Math.Max(0, SegCap(p) - p);
+            for (int q = 0; q < qMax; q++)
+                foreach (int m in mset)
+                    segOpts.Add(new SegSpec(p, q, m));
+        }
+        for (int p = 1; p <= segMax; p++)
+            foreach (int m in mset)
+                segOpts.Add(new SegSpec(p, -1, m));
+        segOpts.Sort((a, b) =>
+        {
+            int c = a.M.CompareTo(b.M);
+            if (c != 0) return c;
+            c = a.P.CompareTo(b.P);
+            return c != 0 ? c : a.Q.CompareTo(b.Q);
+        });
+
+        var firstOpts = new List<SegSpec>();
+        if (floor0 > 0 && firstM.HasValue && firstLen.HasValue)
+        {
+            for (int p = 0; p < firstLen.Value; p++)
+            {
+                int q = firstLen.Value - 1 - p;
+                if (q < 0) continue;
+                if (p + 1 + q > SegCap(p)) continue;
+                firstOpts.Add(new SegSpec(p, q, firstM.Value));
+            }
+            if (firstOpts.Count == 0)
+                return new AutoRouteResult { Ok = false, Msg = $"首段固定参数不可行: 剩余总场数 {firstLen.Value}(含BOSS) 超出本段上限 {segMax + 1}", Gated = gated, ModelConfidence = model.Confidence };
+            firstOpts.Sort((a, b) => a.P.CompareTo(b.P));
+        }
+
+        static bool OkSeq(int prevQ, int curQ) => !(prevQ == -1 && curQ == -1);
+
+        int scan = (maxFields / mset[0]) * (segMax + 1) * (18 * mset[^1]) + 200;
+        var (ws, vvAll, pts) = PrecomputeStream(s18, idx0, scan);
+        int baseIdx = idx0 + 1;
+        int n1 = vvAll.Length;
+
+        var maskA = new int[n1];
+        var fwIdx = Enumerable.Range(0, fwN).Select(_ => new List<int>()).ToArray();
+        var pidxWhitelist = new List<int>();
+        foreach (var pt in pts)
+        {
+            int mk = FwMaskOf(pt.Jpos, pt.NameJa, pt.Lid, fw);
+            if (mk == 0) continue;
+            int o = pt.Jpos - baseIdx;
+            if (o >= 0 && o < n1) maskA[o] = mk;
+            pidxWhitelist.Add(pt.Jpos);
+            for (int k = 0; k < fwN; k++)
+                if (((mk >> k) & 1) != 0) fwIdx[k].Add(pt.Jpos);
+        }
+
+        int hiIdx = pts.Count > 0 ? pts[^1].Jpos + 40 : idx0;
+        var pidxSsr = pts.Where(p => p.IsSsr).Select(p => p.Jpos).ToList();
+        var pidxTarget = useWhitelist ? pidxWhitelist : pidxSsr;
+
+        if (quotaMode)
+        {
+            var miss = new List<string>();
+            for (int k = 0; k < fwN; k++)
+                if (fwIdx[k].Count < quotaReqs![k]) miss.Add($"{fw[k].DisplayText}:{quotaReqs[k]}(仅{fwIdx[k].Count}个)");
+            if (miss.Count > 0)
+                return new AutoRouteResult { Ok = false, Msg = $"当前生命石上限内，配额 [{string.Join(", ", miss)}] 数量不足 — 请加大生命石上限或调整配额", Gated = gated, ModelConfidence = model.Confidence };
+        }
+        else if (pidxTarget.Count < targetN)
+        {
+            string poolName = useWhitelist ? $"筛选词[{string.Join(", ", fw.Select(x => x.DisplayText))}]" : "SSR/专属";
+            return new AutoRouteResult { Ok = false, Msg = $"当前生命石上限内仅找到 {pidxTarget.Count} 个{poolName}，不足目标 {targetN} 个 — 请加大生命石上限或调整条件", Gated = gated, ModelConfidence = model.Confidence };
+        }
+
+        var bossMemo = new Dictionary<(int I14, int Q, int CurFloor), BossMapTemplate>();
+        var exitMemo = new Dictionary<(int I14, int P, int CurFloor), MapCheckResult>();
+        int SymOfFloors(List<FloorInfo> fls)
+        {
+            int sum = 0;
+            foreach (var f in fls)
+                if (_data.WalkData.TryGetValue(f.Map, out var wl)) sum += wl.NSymbolsOnPath;
+            return sum;
+        }
+
+        BossMapTemplate GetBossTemplate(int i14, int q, int curFloor, RngState curS)
+        {
+            int qClamped = Math.Max(0, q);
+            var key = (i14, qClamped, curFloor);
+            if (bossMemo.TryGetValue(key, out var cached)) return cached;
+
+            var chain = _mp.AdvanceSegment(curS, i14, curFloor, "boss", 0, qClamped, model, "min", curFloor > 0 ? map0 : null, includeDetail: false);
+            BossMapTemplate tmpl;
+            if (chain.Infeasible != null)
+            {
+                tmpl = new BossMapTemplate(false, false, i14, curS, null, 0, 0, null, 0, 0, 0, null, 0);
+            }
+            else
+            {
+                var bud = _eb.ComputeSegmentBudget(chain, model);
+                var pb = bud.Pre;
+                var qb = bud.Post;
+                int sSymPre = 0, sSymPost = 0;
+                bool seenBoss = false;
+                foreach (var f in chain.Floors)
+                {
+                    if (f.Type == "Boss") seenBoss = true;
+                    if (_data.WalkData.TryGetValue(f.Map, out var wl))
+                    {
+                        if (seenBoss) sSymPost += wl.NSymbolsOnPath;
+                        else sSymPre += wl.NSymbolsOnPath;
+                    }
+                }
+                bool postOk = qClamped <= 0 || (qb != null && (qClamped - sSymPost) >= qb.PMin && (qb.SupplyMax is null || qClamped <= qb.SupplyMax.Value));
+                tmpl = new BossMapTemplate(
+                    true, postOk, chain.Idx14, chain.S14, chain.ExitFloor,
+                    pb.PMin, pb.PFree, pb.SupplyMax, sSymPre,
+                    qb?.PMin ?? 0, qb?.PFree ?? 0, qb?.SupplyMax, sSymPost);
+            }
+            bossMemo[key] = tmpl;
+            return tmpl;
+        }
+
+        MapCheckResult MapCheck(int i14, string kind, int p, int q, int curFloor, RngState curS)
+        {
+            if (kind == "boss")
+            {
+                var tmpl = GetBossTemplate(i14, q, curFloor, curS);
+                if (!tmpl.ChainOk || !tmpl.PostOk)
+                    return new MapCheckResult(false, i14, 0, 0, 0, 0, null, 0, null, null, 0, 0, curS);
+                int darkPre = p - tmpl.SSymPre;
+                bool okp = darkPre >= tmpl.PrePMin && (tmpl.PreSupMax is null || p <= tmpl.PreSupMax.Value);
+                return new MapCheckResult(
+                    okp, tmpl.Idx14,
+                    tmpl.PrePMin, tmpl.PrePFree,
+                    tmpl.PostPMin, tmpl.PostPFree,
+                    tmpl.ExitFloor, 0,
+                    tmpl.PreSupMax, tmpl.PostSupMax,
+                    tmpl.SSymPre, tmpl.SSymPost,
+                    tmpl.S14);
+            }
+
+            var ekey = (i14, p, curFloor);
+            if (exitMemo.TryGetValue(ekey, out var ecached)) return ecached;
+
+            var chain = _mp.AdvanceSegment(curS, i14, curFloor, "exit_only", p, 0, model, "min", curFloor > 0 ? map0 : null, includeDetail: false);
+            MapCheckResult res;
+            if (chain.Infeasible != null)
+            {
+                res = new MapCheckResult(false, i14, 0, 0, 0, 0, null, 0, null, null, 0, 0, curS);
+            }
+            else
+            {
+                var bud = _eb.ComputeSegmentBudget(chain, model);
+                var pb = bud.Pre;
+                int sSymPre = 0;
+                foreach (var f in chain.Floors)
+                    if (_data.WalkData.TryGetValue(f.Map, out var wl)) sSymPre += wl.NSymbolsOnPath;
+                int darkPre = p - sSymPre;
+                bool okp = darkPre >= pb.PMin && (pb.SupplyMax is null || p <= pb.SupplyMax.Value);
+                res = new MapCheckResult(
+                    okp, chain.Idx14,
+                    pb.PMin, pb.PFree,
+                    0, 0,
+                    chain.ExitFloor, 0,
+                    pb.SupplyMax, null,
+                    sSymPre, 0,
+                    chain.S14);
+            }
+            exitMemo[ekey] = res;
+            return res;
+        }
+
+        int maxDpr = 6 * mset[^1];
+        int winLen = Math.Min(n1, maxDpr * 2);
+        int maxHitInWin = 0, curHit = 0;
+        for (int i = 0; i < n1; i++)
+        {
+            if (vvAll[i] < 500) curHit++;
+            if (i >= winLen && vvAll[i - winLen] < 500) curHit--;
+            if (curHit > maxHitInWin) maxHitInWin = curHit;
+        }
+        int maxRate = Math.Min(18 * mset[^1], maxDpr + 2 * maxHitInWin);
+        int segCapMax = segMax + 1;
+        int minMult = mset[0];
+
+        int Hf(int curIdx, ulong fmk, int tgt)
+        {
+            int need = 0;
+            if (quotaMode)
+            {
+                for (int k = 0; k < fwN; k++)
+                {
+                    int cur = (int)((fmk >> (k * 4)) & 0xFUL);
+                    int rem = quotaReqs![k] - cur;
+                    if (rem <= 0) continue;
+                    var lst = fwIdx[k];
+                    int b = BisectRight(lst, curIdx) + rem - 1;
+                    if (b < lst.Count)
+                    {
+                        int d = lst[b] - curIdx;
+                        if (d > need) need = d;
+                    }
+                }
+            }
+            else if (targetN > tgt)
+            {
+                int b2 = BisectRight(pidxTarget, curIdx) + (targetN - tgt) - 1;
+                if (b2 < pidxTarget.Count)
+                {
+                    int d = pidxTarget[b2] - curIdx;
+                    if (d > need) need = d;
+                }
+            }
+            return need <= 0 ? 0 : (need + maxRate - 1) / maxRate;
+        }
+        int HcFromHf(int hf) => ((hf + segCapMax - 1) / segCapMax) * minMult;
+
+        (int Cost, int Fields, List<SegSpec> Segs, int EndIdx)? best = null;
+        var sols = new List<(int Cost, int Fields, int EndIdx, List<SegSpec> Segs)>();
+        var heap = new PriorityQueue<ArNode, ArHeapKey>();
+        int cnt = 0;
+        int startF = floor0 > 0 ? floor0 : 0;
+        int initHf = Hf(idx0, 0, 0);
+        int initHc = HcFromHf(initHf);
+        heap.Enqueue(
+            new ArNode(0, 0, idx0, idx14_0, startF, 0, 0, 0, null, s14_0),
+            new ArHeapKey(initHc, initHf, 0, 0, idx0, idx14_0, startF, cnt++));
+
+        bool useFastDom = !quotaMode && targetN <= 32;
+        var visitedFast = useFastDom ? new Dictionary<(int, int), int[]>(4096) : null;
+        if (useFastDom)
+        {
+            var initArr = new int[targetN + 1];
+            Array.Fill(initArr, int.MaxValue);
+            initArr[0] = 0;
+            visitedFast![(idx0, idx14_0)] = initArr;
+        }
+        var visited = useFastDom ? null : new Dictionary<(int, int), List<ParetoEntry>>
+        {
+            [(idx0, idx14_0)] = [new ParetoEntry(0, 0, 0, 0, idx0)],
+        };
+
+        var stepCache = new RoundStepCache(this, idx0, baseIdx, n1, vvAll, maskA, useWhitelist, quotaReqs);
+        var preState = new SimState[segMax + 2];
+        var postState = new SimState[segMax + 2];
+        var postQ = new int[segMax + 2];
+        int scanEndIdx = idx0 + scan;
+
+        List<SegmentMapMeta> BuildMapMetas(List<SegSpec> segs)
+        {
+            RngState s14c = s14_0;
+            int i14c = idx14_0;
+            int fl = startF;
+            string? cm = map0;
+            var outList = new List<SegmentMapMeta>(segs.Count);
+            foreach (var sg in segs)
+            {
+                string kind = sg.Q == -1 ? "exit_only" : "boss";
+                var chain = _mp.AdvanceSegment(s14c, i14c, fl, kind, sg.P, Math.Max(0, sg.Q), model, "min", fl > 0 ? cm : null);
+                var buds = _eb.ComputeSegmentBudget(chain, model);
+                var fk = new Dictionary<int, int>();
+                var preFl = new List<FloorInfo>();
+                var postFl = new List<FloorInfo>();
+                bool seenBoss = false;
+                foreach (var f in chain.Floors)
+                {
+                    if (f.IsFork) fk[f.Floor] = f.SelIdx;
+                    if (f.Type == "Boss") seenBoss = true;
+                    if (seenBoss) postFl.Add(f);
+                    else preFl.Add(f);
+                }
+                outList.Add(new SegmentMapMeta
+                {
+                    Kind = kind,
+                    P = sg.P,
+                    Q = sg.Q,
+                    M = sg.M,
+                    ExitFloor = chain.ExitFloor,
+                    PMin = buds.Pre.PMin,
+                    PFree = buds.Pre.PFree,
+                    PMinQ = buds.Post?.PMin,
+                    PFreeQ = buds.Post?.PFree,
+                    Detour = buds.DetourHint(sg.P, sg.Q >= 0 ? sg.Q : 0),
+                    SSym = SymOfFloors(chain.Floors),
+                    SSymPre = SymOfFloors(preFl),
+                    SSymPost = SymOfFloors(postFl),
+                    ForkChoices = fk,
+                    Floors = chain.Floors,
+                });
+                s14c = chain.S14;
+                i14c = chain.Idx14;
+                fl = 0;
+                cm = null;
+            }
+            return outList;
+        }
+
+        (int EndIdx, List<RawHit> Hits) Replay(List<SegSpec> segs)
+        {
+            int i2 = idx0;
+            var hits = new List<RawHit>();
+            for (int segIdx = 0; segIdx < segs.Count; segIdx++)
+            {
+                var sg = segs[segIdx];
+                int pre = sg.P;
+                int rounds = pre + 1 + sg.Q;
+                for (int rnd = 0; rnd < rounds; rnd++)
+                {
+                    string tag; int bat; int rate;
+                    if (rnd < pre) { tag = "s"; bat = rnd + 1; rate = 100; }
+                    else if (rnd == pre) { tag = "b"; bat = 1; rate = 500; }
+                    else { tag = "q"; bat = rnd - pre; rate = 100; }
+
+                    int draws = 6 * sg.M;
+                    for (int k = 0; k < draws; k++)
+                    {
+                        i2 += 1;
+                        int o = i2 - baseIdx;
+                        if (o >= n1) return (i2, hits);
+                        int v = vvAll[o];
+                        if (v >= rate) continue;
+                        int ii = i2;
+                        i2 += 1;
+                        int gv = vvAll[Math.Min(o + 1, n1 - 1)];
+                        int? fv = null;
+                        if (!IsOwn(gv))
+                        {
+                            i2 += 1;
+                            fv = RngState.Range(ws[Math.Min(o + 2, n1 - 1)], 0, FamRange(gv));
+                        }
+                        hits.Add(new RawHit(segIdx + 1, tag, bat, k / sg.M, ii, v, gv, fv));
+                    }
+                }
+            }
+            return (i2, hits);
+        }
+
+        List<SwallowedPoint> SwallowedOf(List<RawHit> hh, int endIdx)
+        {
+            var hitSet = hh.Select(h => h.Jpos).ToHashSet();
+            var res = new List<SwallowedPoint>();
+            foreach (var pt in pts)
+                if (pt.IsSsr && pt.Jpos <= endIdx && !hitSet.Contains(pt.Jpos))
+                    res.Add(new SwallowedPoint(pt.Jpos, pt.NameJa, pt.Lid));
+            return res;
+        }
+
+        AutoPlanRecord BuildPlanRecord(int cost, List<SegSpec> segs)
+        {
+            var metas = BuildMapMetas(segs);
+            var (er, hr) = Replay(segs);
+            var spts = SwallowedOf(hr, er);
+            var fwOk = new List<(string, bool)>();
+            var hitCounts = new int[fwN];
+            int totalMatched = 0;
+            foreach (var h in hr)
+            {
+                var (lid, nm, _, _) = Resolve(h.Gv, h.Fv, "ja");
+                int mk = FwMaskOf(h.Jpos, nm, lid, fw);
+                if (mk != 0) totalMatched++;
+                for (int k = 0; k < fwN; k++)
+                    if (((mk >> k) & 1) != 0) hitCounts[k]++;
+            }
+            for (int k = 0; k < fwN; k++)
+            {
+                if (quotaMode)
+                    fwOk.Add(($"{fw[k].DisplayText}:{quotaReqs![k]}", hitCounts[k] >= quotaReqs[k]));
+                else
+                    fwOk.Add((fw[k].DisplayText, hitCounts[k] > 0));
+            }
+            return new AutoPlanRecord
+            {
+                Cost = cost,
+                Fields = metas.Sum(m => m.P + 1 + m.Q),
+                Segs = segs,
+                EndIdx = er,
+                Hits = hr,
+                MapMeta = metas,
+                Swallowed = spts.Count > 0,
+                SwallowedPts = spts,
+                Fmatch = totalMatched,
+                FwOk = fwOk,
+            };
+        }
+
+        var foundPlans = new List<AutoPlanRecord>();
+        var emittedKeys = new HashSet<string>();
+        static string SegKey(List<SegSpec> segs) => string.Join("|", segs.Select(s => $"{s.P},{s.Q},{s.M}"));
+        bool Validate2D(List<SegSpec> segs)
+        {
+            int i14c = idx14_0;
+            int flc = startF;
+            RngState s14c = s14_0;
+            for (int si = 0; si < segs.Count; si++)
+            {
+                var sg = segs[si];
+                string kind = sg.Q == -1 ? "exit_only" : "boss";
+                var mc = MapCheck(i14c, kind, sg.P, sg.Q, flc, s14c);
+                if (!mc.Ok) return false;
+                i14c = mc.Idx14;
+                s14c = mc.S14;
+                flc = 0;
+            }
+            return true;
+        }
+
+        int pops = 0;
+        bool exact = false;
+        bool cancelled = false;
+        int margin = collectPlans == 1 ? 0 : 2;
+
+        // Phase 1: 1D fast pre-search + instant 2D map validation to surface valid 2D routes immediately and tighten upper bound
+        if (preNodeBudget > 0 && startF == 0 && !firstM.HasValue && !firstLen.HasValue)
+        {
+            progress?.Report(new SearchProgress("phase1", 0, null, null));
+            var res1d = AutoPlan(
+                s18, idx0, targetN, 14, segMax, mset, maxFields, preNodeBudget, 0, filterWords,
+                null, ct,
+                pl1d =>
+                {
+                    if (!Validate2D(pl1d.Segs)) return;
+                    if (!emittedKeys.Add(SegKey(pl1d.Segs))) return;
+                    var planRec = BuildPlanRecord(pl1d.Cost, pl1d.Segs);
+                    foundPlans.Add(planRec);
+                    sols.Add((planRec.Cost, planRec.Fields, planRec.EndIdx, planRec.Segs));
+                    if (!best.HasValue || planRec.Cost < best.Value.Cost || (planRec.Cost == best.Value.Cost && planRec.EndIdx > best.Value.EndIdx))
+                        best = (planRec.Cost, planRec.Fields, planRec.Segs, planRec.EndIdx);
+                    onPlanFound?.Invoke(planRec);
+                }, quotaSpec);
+            if (ct.IsCancellationRequested || res1d.Cancelled)
+                cancelled = true;
+        }
+
+        while (!cancelled && nodeBudget > 0 && heap.TryDequeue(out var node, out var hkey))
+        {
+            if (ct.IsCancellationRequested) { cancelled = true; break; }
+            int f2 = hkey.F2;
+            if (best.HasValue && f2 > best.Value.Cost + margin)
+            {
+                exact = true;
+                break;
+            }
+            bool isGoal = quotaMode ? node.Fmk == quotaTarget : node.Got >= targetN;
+            if (isGoal)
+            {
+                var matSegs = SegLink.Materialize(node.Segs);
+                if (!emittedKeys.Add(SegKey(matSegs))) continue;
+                var planRec = BuildPlanRecord(node.Cost, matSegs);
+                foundPlans.Add(planRec);
+                sols.Add((node.Cost, node.Fields, node.CurIdx, matSegs));
+                if (!best.HasValue || (node.Cost < best.Value.Cost || (node.Cost == best.Value.Cost && node.CurIdx > best.Value.EndIdx)))
+                    best = (node.Cost, node.Fields, matSegs, node.CurIdx);
+                onPlanFound?.Invoke(planRec);
+                continue;
+            }
+            if (node.Cost >= maxFields) continue;
+            if (node.CurIdx > hiIdx) continue;
+
+            pops += 1;
+            if (pops > nodeBudget) break;
+            if (progress != null && (pops % 5000 == 0))
+                progress.Report(new SearchProgress("search", pops, best?.Cost, best?.EndIdx, node.Got, node.Fpts, fwN));
+
+            if (quotaMode)
+            {
+                bool feasible = true;
+                for (int k = 0; k < fwN; k++)
+                {
+                    int cur = (int)((node.Fmk >> (k * 4)) & 0xFUL);
+                    int rem = quotaReqs![k] - cur;
+                    if (rem > 0 && fwIdx[k].Count - BisectRight(fwIdx[k], node.CurIdx) < rem)
+                    {
+                        feasible = false;
+                        break;
+                    }
+                }
+                if (!feasible) continue;
+            }
+            else
+            {
+                int remCnt = pidxTarget.Count - BisectRight(pidxTarget, node.CurIdx);
+                if (remCnt < targetN - node.Got) continue;
+            }
+
+            var opts = (firstOpts.Count > 0 && node.Segs == null) ? firstOpts : segOpts;
+            int prevQ = node.Segs != null ? node.Segs.Seg.Q : int.MinValue;
+            var bossBase = GetBossTemplate(node.CurI14, 0, node.CurFloor, node.CurS);
+            int minBossP = bossBase.ChainOk ? bossBase.PrePMin + bossBase.SSymPre : int.MaxValue;
+            int maxBossP = bossBase.ChainOk ? (bossBase.PreSupMax ?? segMax) : -1;
+            int lastM = -1;
+            int preComputed = 0;
+
+            foreach (var op in opts)
+            {
+                if (prevQ != int.MinValue && !OkSeq(prevQ, op.Q)) continue;
+                int ncost = node.Cost + op.M;
+                if (ncost > maxFields) break;
+                if (best.HasValue && ncost > best.Value.Cost + margin) break;
+                if (op.Q >= 0 && (op.P < minBossP || op.P > maxBossP)) continue;
+
+                string kind = op.Q == -1 ? "exit_only" : "boss";
+                var mc = MapCheck(node.CurI14, kind, op.P, op.Q, node.CurFloor, node.CurS);
+                if (!mc.Ok) continue;
+
+                if (op.M != lastM)
+                {
+                    lastM = op.M;
+                    preComputed = 0;
+                    preState[0] = new SimState(node.CurIdx, 0, 0, 0, false);
+                    Array.Fill(postQ, -1);
+                }
+                while (preComputed < op.P)
+                {
+                    preState[preComputed + 1] = stepCache.Advance(preState[preComputed], op.M, false);
+                    preComputed++;
+                }
+                SimState simRes;
+                if (op.Q == -1)
+                {
+                    simRes = preState[op.P];
+                }
+                else
+                {
+                    if (postQ[op.P] == -1)
+                    {
+                        postState[op.P] = stepCache.Advance(preState[op.P], op.M, true);
+                        postQ[op.P] = 0;
+                    }
+                    int curQ = postQ[op.P];
+                    if (op.Q >= curQ)
+                    {
+                        var st = postState[op.P];
+                        while (curQ < op.Q)
+                        {
+                            st = stepCache.Advance(st, op.M, false);
+                            curQ++;
+                        }
+                        postState[op.P] = st;
+                        postQ[op.P] = curQ;
+                        simRes = st;
+                    }
+                    else
+                    {
+                        var st = stepCache.Advance(preState[op.P], op.M, true);
+                        for (int qq = 0; qq < op.Q; qq++)
+                            st = stepCache.Advance(st, op.M, false);
+                        simRes = st;
+                    }
+                }
+
+                int i2 = simRes.Idx;
+                if (i2 >= scanEndIdx) continue;
+
+                int got2 = node.Got + simRes.Got;
+                int fpts2 = node.Fpts + simRes.Flt;
+                ulong fmk2 = quotaMode ? MergeQuota(node.Fmk, simRes.Fmk, quotaReqs!) : 0UL;
+                int hf2 = Hf(i2, fmk2, got2);
+                int hc2 = HcFromHf(hf2);
+                int f2Next = ncost + hc2;
+                if (f2Next > maxFields) continue;
+                if (best.HasValue && f2Next > best.Value.Cost + margin) continue;
+
+                int nfields = node.Fields + op.P + 1 + op.Q;
+                var key2 = (i2, mc.Idx14);
+                if (useFastDom)
+                {
+                    int gCap = got2 >= targetN ? targetN : got2;
+                    if (visitedFast!.TryGetValue(key2, out var bestCosts))
+                    {
+                        if (ncost >= bestCosts[gCap]) continue;
+                        for (int g = gCap; g >= 0 && ncost < bestCosts[g]; g--)
+                            bestCosts[g] = ncost;
+                    }
+                    else
+                    {
+                        var arr = new int[targetN + 1];
+                        for (int g = 0; g <= gCap; g++) arr[g] = ncost;
+                        for (int g = gCap + 1; g <= targetN; g++) arr[g] = int.MaxValue;
+                        visitedFast[key2] = arr;
+                    }
+                }
+                else
+                {
+                    var cand = new ParetoEntry(got2, fpts2, fmk2, ncost, i2);
+                    if (visited!.TryGetValue(key2, out var paras))
+                    {
+                        bool dominated = false;
+                        for (int pi = 0; pi < paras.Count; pi++)
+                        {
+                            if (paras[pi].Dominates(cand, qCount)) { dominated = true; break; }
+                        }
+                        if (dominated) continue;
+                        int write = 0;
+                        for (int pi = 0; pi < paras.Count; pi++)
+                        {
+                            var v = paras[pi];
+                            if (!cand.Dominates(v, qCount)) paras[write++] = v;
+                        }
+                        if (write < paras.Count) paras.RemoveRange(write, paras.Count - write);
+                        paras.Add(cand);
+                    }
+                    else
+                    {
+                        visited[key2] = [cand];
+                    }
+                }
+
+                var nextSegs = new SegLink(op, node.Segs, (node.Segs?.Count ?? 0) + 1);
+                heap.Enqueue(
+                    new ArNode(ncost, nfields, i2, mc.Idx14, 0, got2, fpts2, fmk2, nextSegs, mc.S14),
+                    new ArHeapKey(f2Next, nfields + hf2, ncost, nfields, i2, mc.Idx14, 0, cnt++));
+            }
+        }
+
+        if (!best.HasValue)
+        {
+            if (cancelled)
+                return new AutoRouteResult { Ok = false, Cancelled = true, Msg = "已取消演算", Pops = pops, Gated = gated, ModelConfidence = model.Confidence, ElapsedSeconds = sw.Elapsed.TotalSeconds };
+            string fwHint = fwN > 0 ? $" 命中筛选词[{string.Join(", ", fw.Select(x => x.DisplayText))}]且" : "";
+            return new AutoRouteResult
+            {
+                Ok = false,
+                Msg = $"体力预算 {maxFields} 内未找到{fwHint}路线(可加大解体力上限/调整N)",
+                Pops = pops,
+                Gated = gated,
+                ModelConfidence = model.Confidence,
+                ElapsedSeconds = sw.Elapsed.TotalSeconds,
+            };
+        }
+
+        var orderedPlans = foundPlans
+            .OrderBy(x => x.Cost)
+            .ThenByDescending(x => x.EndIdx)
+            .ThenBy(x => x.Fields);
+        var plans = collectPlans > 0 ? orderedPlans.Take(collectPlans).ToList() : orderedPlans.ToList();
+        var topPlan = plans[0];
+        progress?.Report(new SearchProgress("done", pops, topPlan.Cost, topPlan.EndIdx));
+
+        return new AutoRouteResult
+        {
+            Ok = true,
+            Cancelled = cancelled,
+            Cost = topPlan.Cost,
+            Fields = topPlan.Fields,
+            Segs = topPlan.Segs,
+            EndIdx = topPlan.EndIdx,
+            Hits = topPlan.Hits,
+            MapMeta = topPlan.MapMeta,
+            Plans = plans,
+            Optimal = exact && !cancelled,
+            Pops = pops,
+            ModelConfidence = model.Confidence,
+            Gated = gated,
+            AnchorIdx18 = idx0,
+            AnchorIdx14 = idx14_0,
+            AnchorFloor = floor0,
+            AnchorMap = map0,
+            ElapsedSeconds = sw.Elapsed.TotalSeconds,
+        };
+    }
+
+    public AutoRouteResult AutoPlan(
+        RngState s18,
+        int idx0,
+        int targetN = 1,
+        int pMin = 12,
+        int segMax = 20,
+        IEnumerable<int>? multSet = null,
+        int maxFields = 200,
+        int popBudget = 20000,
+        int collectPlans = 5,
+        string? filterWords = null,
+        IProgress<SearchProgress>? progress = null,
+        CancellationToken ct = default,
+        Action<AutoPlanRecord>? onPlanFound = null,
+        string? quotaSpec = null)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var quotaItems = ParseQuotaItems(quotaSpec);
+        bool quotaMode = quotaItems.Count > 0;
+        var fw = quotaMode ? quotaItems.Select(x => x.Item).ToList() : ParseFilterItems(filterWords);
+        int fwN = fw.Count;
+        int[]? quotaReqs = quotaMode ? quotaItems.Select(x => x.Req).ToArray() : null;
+        ulong quotaTarget = quotaMode ? PackQuotaTarget(quotaReqs!) : 0UL;
+        int qCount = quotaMode ? fwN : 0;
+        bool useWhitelist = !quotaMode && fwN > 0;
+        if (segMax <= pMin)
+            return new AutoRouteResult { Ok = false, Msg = $"seg_max({segMax}) 必须 > p_min({pMin})" };
+        if (!quotaMode && targetN <= 0)
+            return new AutoRouteResult { Ok = false, Msg = "目标数量必须 ≥ 1" };
+
+        var mset = (multSet ?? [1, 2, 3, 4, 5]).Where(m => m >= 1 && m <= 5).Distinct().Order().ToArray();
+        if (mset.Length == 0)
+            return new AutoRouteResult { Ok = false, Msg = "倍率集合为空" };
+
+        int SegCap(int p) => segMax + (p >= 14 ? 1 : 0);
+        var segOpts = new List<SegSpec>();
+        for (int p = pMin; p <= segMax; p++)
+        {
+            int qMax = SegCap(p) - p;
+            for (int q = 0; q < qMax; q++)
+                foreach (int m in mset)
+                    segOpts.Add(new SegSpec(p, q, m));
+        }
+        for (int p = 1; p <= segMax; p++)
+            foreach (int m in mset)
+                segOpts.Add(new SegSpec(p, -1, m));
+        segOpts.Sort((a, b) =>
+        {
+            int c = a.M.CompareTo(b.M);
+            if (c != 0) return c;
+            c = a.P.CompareTo(b.P);
+            return c != 0 ? c : a.Q.CompareTo(b.Q);
+        });
+        static bool OkSeq(int prevQ, int curQ) => !(prevQ == -1 && curQ == -1);
+
+        int scan = (maxFields / mset[0]) * (segMax + 1) * (18 * mset[^1]) + 200;
+        var (ws, vvAll, scanFull) = PrecomputeStream(s18, idx0, scan);
+        int baseIdx = idx0 + 1;
+        int n1 = vvAll.Length;
+
+        var fwIdx = Enumerable.Range(0, fwN).Select(_ => new List<int>()).ToArray();
+        var maskA = new int[n1];
+        var pidxWhitelist = new List<int>();
+        foreach (var pt in scanFull)
+        {
+            int mk = FwMaskOf(pt.Jpos, pt.NameJa, pt.Lid, fw);
+            if (mk == 0) continue;
+            int o = pt.Jpos - baseIdx;
+            if (o >= 0 && o < n1) maskA[o] = mk;
+            pidxWhitelist.Add(pt.Jpos);
+            for (int k = 0; k < fwN; k++)
+                if (((mk >> k) & 1) != 0) fwIdx[k].Add(pt.Jpos);
+        }
+
+        var pidxSsrFull = scanFull.Where(p => p.IsSsr).Select(p => p.Jpos).ToList();
+        var pidxTarget = useWhitelist ? pidxWhitelist : pidxSsrFull;
+
+        if (quotaMode)
+        {
+            var miss = new List<string>();
+            for (int k = 0; k < fwN; k++)
+                if (fwIdx[k].Count < quotaReqs![k]) miss.Add($"{fw[k].DisplayText}:{quotaReqs[k]}(仅{fwIdx[k].Count}个)");
+            if (miss.Count > 0)
+                return new AutoRouteResult { Ok = false, Msg = $"当前生命石上限内，配额 [{string.Join(", ", miss)}] 数量不足 — 请加大生命石上限或调整配额" };
+        }
+        else if (pidxTarget.Count < targetN)
+        {
+            string poolName = useWhitelist ? $"筛选词[{string.Join(", ", fw.Select(x => x.DisplayText))}]" : "SSR/专属";
+            return new AutoRouteResult { Ok = false, Msg = $"当前生命石上限内仅找到 {pidxTarget.Count} 个{poolName}，不足目标 {targetN} 个 — 请加大生命石上限或调整条件" };
+        }
+
+        var pts = scanFull;
+        int hiIdx = pts.Count > 0 ? pts[^1].Jpos + 40 : idx0;
+        var pidx = pts.Select(p => p.Jpos).ToList();
+        int maxDpr = 6 * mset[^1];
+        int winLen = Math.Min(n1, maxDpr * 2);
+        int maxHitInWin = 0, curHit = 0;
+        for (int i = 0; i < n1; i++)
+        {
+            if (vvAll[i] < 500) curHit++;
+            if (i >= winLen && vvAll[i - winLen] < 500) curHit--;
+            if (curHit > maxHitInWin) maxHitInWin = curHit;
+        }
+        int maxRate = Math.Min(18 * mset[^1], maxDpr + 2 * maxHitInWin);
+        int segCapMax = segMax + 1;
+        int minMult = mset[0];
+
+        int Hf(int curIdx, ulong fmk, int tgt)
+        {
+            int nd = 0;
+            if (quotaMode)
+            {
+                for (int k = 0; k < fwN; k++)
+                {
+                    int cur = (int)((fmk >> (k * 4)) & 0xFUL);
+                    int rem = quotaReqs![k] - cur;
+                    if (rem <= 0) continue;
+                    var lst = fwIdx[k];
+                    int b = BisectRight(lst, curIdx) + rem - 1;
+                    if (b < lst.Count) nd = Math.Max(nd, lst[b] - curIdx);
+                }
+            }
+            else if (targetN > tgt)
+            {
+                int b2 = BisectRight(pidxTarget, curIdx) + (targetN - tgt) - 1;
+                if (b2 < pidxTarget.Count) nd = Math.Max(nd, pidxTarget[b2] - curIdx);
+            }
+            return nd <= 0 ? 0 : (nd + maxRate - 1) / maxRate;
+        }
+        int HcFromHf(int hf) => ((hf + segCapMax - 1) / segCapMax) * minMult;
+
+        (int EndIdx, List<RawHit> Hits) ReplayAp(List<SegSpec> segs)
+        {
+            int i2 = idx0;
+            var hits = new List<RawHit>();
+            for (int segIdx = 0; segIdx < segs.Count; segIdx++)
+            {
+                var sg = segs[segIdx];
+                int rounds = sg.P + 1 + sg.Q;
+                for (int rnd = 0; rnd < rounds; rnd++)
+                {
+                    string tag; int bat; int rate;
+                    if (rnd < sg.P) { tag = "N前"; bat = rnd + 1; rate = 100; }
+                    else if (rnd == sg.P) { tag = "BOSS"; bat = 1; rate = 500; }
+                    else { tag = "N后"; bat = rnd - sg.P; rate = 100; }
+                    int draws = 6 * sg.M;
+                    for (int k = 0; k < draws; k++)
+                    {
+                        i2 += 1;
+                        int o = i2 - baseIdx;
+                        if (o >= n1) return (i2, hits);
+                        int v = vvAll[o];
+                        if (v >= rate) continue;
+                        int ii = i2;
+                        i2 += 1;
+                        int gv = RngState.Range(ws[Math.Min(o + 1, n1 - 1)], 0, 10000);
+                        int? fv = null;
+                        if (!IsOwn(gv))
+                        {
+                            i2 += 1;
+                            fv = RngState.Range(ws[Math.Min(o + 2, n1 - 1)], 0, FamRange(gv));
+                        }
+                        hits.Add(new RawHit(segIdx + 1, tag, bat, k / sg.M, ii, v, gv, fv));
+                    }
+                }
+            }
+            return (i2, hits);
+        }
+
+        List<int> JudgesOf(int start, int p, int q, int m)
+        {
+            int i2 = start;
+            var jd = new List<int>();
+            int rounds = p + 1 + q;
+            for (int rnd = 0; rnd < rounds; rnd++)
+            {
+                int rate = rnd != p ? 100 : 500;
+                int draws = 6 * m;
+                for (int k = 0; k < draws; k++)
+                {
+                    i2 += 1;
+                    int o = i2 - baseIdx;
+                    if (o >= n1) return jd;
+                    jd.Add(i2);
+                    if (vvAll[o] < rate)
+                    {
+                        int gv = RngState.Range(ws[Math.Min(o + 1, n1 - 1)], 0, 10000);
+                        if (!IsOwn(gv)) i2 += 1;
+                    }
+                }
+            }
+            return jd;
+        }
+
+        (int P, int M)? MinNextP(int ei, int xt)
+        {
+            var cands = new List<(int P, int M)>();
+            foreach (int m in mset)
+            {
+                for (int p = pMin; p <= segMax; p++)
+                {
+                    var jd = JudgesOf(ei, p, 0, m);
+                    if (jd.Contains(xt)) { cands.Add((p, m)); break; }
+                }
+            }
+            if (cands.Count == 0) return null;
+            return cands.OrderBy(x => x.P).ThenBy(x => x.M).First();
+        }
+
+        AutoPlanRecord BuildApPlanRecord(int cost, int fields, List<SegSpec> segs)
+        {
+            var (er, hr) = ReplayAp(segs);
+            var hitSet = hr.Select(h => h.Jpos).ToHashSet();
+            var spts = pts.Where(p => p.IsSsr && p.Jpos <= er && !hitSet.Contains(p.Jpos))
+                          .Select(p => new SwallowedPoint(p.Jpos, p.NameJa, p.Lid)).ToList();
+            var hitCounts = new int[fwN];
+            int totalMatched = 0;
+            foreach (var h in hr)
+            {
+                var (lid, nm, _, _) = Resolve(h.Gv, h.Fv, "ja");
+                int mk = FwMaskOf(h.Jpos, nm, lid, fw);
+                if (mk != 0) totalMatched++;
+                for (int k = 0; k < fwN; k++)
+                    if (((mk >> k) & 1) != 0) hitCounts[k]++;
+            }
+            var fwOk = new List<(string, bool)>(fwN);
+            for (int k = 0; k < fwN; k++)
+            {
+                if (quotaMode)
+                    fwOk.Add(($"{fw[k].DisplayText}:{quotaReqs![k]}", hitCounts[k] >= quotaReqs[k]));
+                else
+                    fwOk.Add((fw[k].DisplayText, hitCounts[k] > 0));
+            }
+            var nextCand = scanFull.FirstOrDefault(p => p.IsSsr && p.Jpos > er);
+            int? nextX = nextCand?.Jpos;
+            (int, int)? nextP = nextX.HasValue ? MinNextP(er, nextX.Value) : null;
+
+            return new AutoPlanRecord
+            {
+                Cost = cost,
+                Fields = fields,
+                Segs = segs,
+                EndIdx = er,
+                Hits = hr,
+                Swallowed = spts.Count > 0,
+                SwallowedPts = spts,
+                Fmatch = totalMatched,
+                FwOk = fwOk,
+                NextX = nextX,
+                NextP = nextP,
+            };
+        }
+
+        int QuotaGain(ulong cur, ulong add)
+        {
+            int gain = 0;
+            for (int k = 0; k < fwN; k++)
+            {
+                int shift = k * 4;
+                int ca = (int)((cur >> shift) & 0xFUL);
+                int cb = (int)((add >> shift) & 0xFUL);
+                int s = ca + cb;
+                if (s > quotaReqs![k]) s = quotaReqs[k];
+                gain += s - ca;
+            }
+            return gain;
+        }
+
+        // Multi-variant greedy for tight upper bound
+        (int Cost, int Fields, List<SegSpec> Segs, int EndIdx)? best = null;
+        for (int variant = 0; variant < 6; variant++)
+        {
+            int gi = idx0, gtg = 0, gcost = 0, gfields = 0;
+            ulong gfmk = 0;
+            var gsegs = new List<SegSpec>();
+            for (int guard = 0; guard < 60 && (quotaMode ? gfmk != quotaTarget : gtg < targetN); guard++)
+            {
+                SegSpec? bestOp = null;
+                (int, int, int, int) bestScore = default;
+                int bI2 = 0, bSsr = 0;
+                ulong bMk = 0;
+                foreach (var op in segOpts)
+                {
+                    if (gsegs.Count > 0 && !OkSeq(gsegs[^1].Q, op.Q)) continue;
+                    if (gcost + op.M > maxFields) continue;
+                    var (i2, ssr2, _, mk2) = SimFast(gi, op.P, op.Q, op.M, vvAll, ws, maskA, n1, baseIdx, useWhitelist, quotaReqs);
+                    int ahead = BisectRight(pidx, i2);
+                    int addCov = quotaMode ? QuotaGain(gfmk, mk2) : 0;
+                    int ssrCap = quotaMode ? addCov : Math.Min(ssr2, targetN - gtg);
+                    var score = variant switch
+                    {
+                        0 => (ssrCap, addCov, ahead, -op.M),
+                        1 => (addCov, ssrCap, ahead, -op.M),
+                        2 => (ahead, addCov, ssrCap, -op.M),
+                        3 => (addCov, ahead, -op.M, 0),
+                        4 => (ssrCap, addCov, op.M, ahead),
+                        _ => (addCov, op.M, ahead, 0),
+                    };
+                    if (bestOp == null || score.CompareTo(bestScore) > 0)
+                    {
+                        bestOp = op; bestScore = score; bI2 = i2; bSsr = ssr2; bMk = mk2;
+                    }
+                }
+                if (bestOp == null) break;
+                gsegs.Add(bestOp);
+                gi = bI2; gtg += bSsr;
+                if (quotaMode) gfmk = MergeQuota(gfmk, bMk, quotaReqs!);
+                gcost += bestOp.M; gfields += bestOp.P + 1 + bestOp.Q;
+            }
+            if (quotaMode ? gfmk == quotaTarget : gtg >= targetN)
+            {
+                if (!best.HasValue || gcost < best.Value.Cost || (gcost == best.Value.Cost && gi > best.Value.EndIdx))
+                    best = (gcost, gfields, gsegs, gi);
+            }
+        }
+
+        progress?.Report(new SearchProgress("greedy", 0, best?.Cost, best?.EndIdx));
+
+        var heap = new PriorityQueue<ApNode, ApHeapKey>();
+        int startHf = Hf(idx0, 0, 0);
+        int startHc = HcFromHf(startHf);
+        heap.Enqueue(new ApNode(0, 0, idx0, 0, 0, 0, null), new ApHeapKey(startHc, startHf, 0, 0, idx0, 0, 0, 0));
+        bool useFastDom = !quotaMode && targetN <= 32;
+        var visitedFast = useFastDom ? new Dictionary<int, int[]>(4096) : null;
+        if (useFastDom)
+        {
+            var initArr = new int[targetN + 1];
+            Array.Fill(initArr, int.MaxValue);
+            initArr[0] = 0;
+            visitedFast![idx0] = initArr;
+        }
+        var visited = useFastDom ? null : new Dictionary<int, List<ParetoEntry>> { [idx0] = [new ParetoEntry(0, 0, 0, 0, idx0)] };
+        var stepCache = new RoundStepCache(this, idx0, baseIdx, n1, vvAll, maskA, useWhitelist, quotaReqs);
+        var sols = new List<(int Cost, int Fields, int EndIdx, List<SegSpec> Segs)>();
+        var foundPlans = new List<AutoPlanRecord>();
+        var preState = new SimState[segMax + 2];
+        var postState = new SimState[segMax + 2];
+        var postQ = new int[segMax + 2];
+        int pops = 0;
+        bool exact = false;
+        bool cancelled = false;
+        int margin = collectPlans == 1 ? 0 : 2;
+
+        while (heap.TryDequeue(out var node, out var hkey))
+        {
+            if (ct.IsCancellationRequested) { cancelled = true; break; }
+            int f2 = hkey.F2;
+            if (best.HasValue && f2 > best.Value.Cost + margin) { exact = true; break; }
+
+            bool isGoal = quotaMode ? node.Fmk == quotaTarget : node.Got >= targetN;
+            if (isGoal)
+            {
+                var matSegs = SegLink.Materialize(node.Segs);
+                sols.Add((node.Cost, node.Fields, node.CurIdx, matSegs));
+                if (!best.HasValue || node.Cost < best.Value.Cost || (node.Cost == best.Value.Cost && node.CurIdx > best.Value.EndIdx))
+                    best = (node.Cost, node.Fields, matSegs, node.CurIdx);
+                var planRec = BuildApPlanRecord(node.Cost, node.Fields, matSegs);
+                foundPlans.Add(planRec);
+                onPlanFound?.Invoke(planRec);
+                continue;
+            }
+            if (node.Cost >= maxFields) continue;
+            if (node.CurIdx > hiIdx) continue;
+            pops += 1;
+            if (pops > popBudget) break;
+            if (progress != null && pops % 10000 == 0)
+                progress.Report(new SearchProgress("search", pops, best?.Cost, best?.EndIdx, node.Got, node.Fpts, fwN));
+
+            if (quotaMode)
+            {
+                bool feasible = true;
+                for (int k = 0; k < fwN; k++)
+                {
+                    int cur = (int)((node.Fmk >> (k * 4)) & 0xFUL);
+                    int rem = quotaReqs![k] - cur;
+                    if (rem > 0 && fwIdx[k].Count - BisectRight(fwIdx[k], node.CurIdx) < rem)
+                    {
+                        feasible = false;
+                        break;
+                    }
+                }
+                if (!feasible) continue;
+            }
+            else
+            {
+                if (pidxTarget.Count - BisectRight(pidxTarget, node.CurIdx) < targetN - node.Got) continue;
+            }
+
+            int prevQ = node.Segs != null ? node.Segs.Seg.Q : int.MinValue;
+            int lastM = -1;
+            int preComputed = 0;
+
+            foreach (var op in segOpts)
+            {
+                if (prevQ != int.MinValue && !OkSeq(prevQ, op.Q)) continue;
+                int ncost = node.Cost + op.M;
+                if (ncost > maxFields) break;
+                if (best.HasValue && ncost > best.Value.Cost + margin) break;
+                int nfields = node.Fields + op.P + 1 + op.Q;
+
+                if (op.M != lastM)
+                {
+                    lastM = op.M;
+                    preComputed = 0;
+                    preState[0] = new SimState(node.CurIdx, 0, 0, 0, false);
+                    Array.Fill(postQ, -1);
+                }
+                while (preComputed < op.P)
+                {
+                    preState[preComputed + 1] = stepCache.Advance(preState[preComputed], op.M, false);
+                    preComputed++;
+                }
+                SimState simRes;
+                if (op.Q == -1)
+                {
+                    simRes = preState[op.P];
+                }
+                else
+                {
+                    if (postQ[op.P] == -1)
+                    {
+                        postState[op.P] = stepCache.Advance(preState[op.P], op.M, true);
+                        postQ[op.P] = 0;
+                    }
+                    int curQ = postQ[op.P];
+                    if (op.Q >= curQ)
+                    {
+                        var st = postState[op.P];
+                        while (curQ < op.Q)
+                        {
+                            st = stepCache.Advance(st, op.M, false);
+                            curQ++;
+                        }
+                        postState[op.P] = st;
+                        postQ[op.P] = curQ;
+                        simRes = st;
+                    }
+                    else
+                    {
+                        var st = stepCache.Advance(preState[op.P], op.M, true);
+                        for (int qq = 0; qq < op.Q; qq++)
+                            st = stepCache.Advance(st, op.M, false);
+                        simRes = st;
+                    }
+                }
+
+                int i2 = simRes.Idx;
+                int got2 = node.Got + simRes.Got;
+                int fpts2 = node.Fpts + simRes.Flt;
+                ulong fmk2 = quotaMode ? MergeQuota(node.Fmk, simRes.Fmk, quotaReqs!) : 0UL;
+                int hf2 = Hf(i2, fmk2, got2);
+                int hc2 = HcFromHf(hf2);
+                int f2Next = ncost + hc2;
+                if (f2Next > maxFields) continue;
+                if (best.HasValue && f2Next > best.Value.Cost + margin) continue;
+
+                if (useFastDom)
+                {
+                    int gCap = got2 >= targetN ? targetN : got2;
+                    if (visitedFast!.TryGetValue(i2, out var bestCosts))
+                    {
+                        if (ncost >= bestCosts[gCap]) continue;
+                        for (int g = gCap; g >= 0 && ncost < bestCosts[g]; g--)
+                            bestCosts[g] = ncost;
+                    }
+                    else
+                    {
+                        var arr = new int[targetN + 1];
+                        for (int g = 0; g <= gCap; g++) arr[g] = ncost;
+                        for (int g = gCap + 1; g <= targetN; g++) arr[g] = int.MaxValue;
+                        visitedFast[i2] = arr;
+                    }
+                }
+                else
+                {
+                    var cand = new ParetoEntry(got2, fpts2, fmk2, ncost, i2);
+                    if (visited!.TryGetValue(i2, out var paras))
+                    {
+                        bool dominated = false;
+                        for (int pi = 0; pi < paras.Count; pi++)
+                        {
+                            if (paras[pi].Dominates(cand, qCount)) { dominated = true; break; }
+                        }
+                        if (dominated) continue;
+                        int write = 0;
+                        for (int pi = 0; pi < paras.Count; pi++)
+                        {
+                            var v = paras[pi];
+                            if (!cand.Dominates(v, qCount)) paras[write++] = v;
+                        }
+                        if (write < paras.Count) paras.RemoveRange(write, paras.Count - write);
+                        paras.Add(cand);
+                    }
+                    else
+                    {
+                        visited[i2] = [cand];
+                    }
+                }
+
+                var nextSegs = new SegLink(op, node.Segs, (node.Segs?.Count ?? 0) + 1);
+                heap.Enqueue(
+                    new ApNode(ncost, nfields, i2, got2, fpts2, fmk2, nextSegs),
+                    new ApHeapKey(f2Next, nfields + hf2, ncost, nfields, i2, got2, fpts2, fmk2));
+            }
+        }
+
+        if (foundPlans.Count == 0 && best.HasValue)
+        {
+            var greedyRec = BuildApPlanRecord(best.Value.Cost, best.Value.Fields, best.Value.Segs);
+            foundPlans.Add(greedyRec);
+            onPlanFound?.Invoke(greedyRec);
+        }
+
+        if (cancelled && foundPlans.Count == 0)
+            return new AutoRouteResult { Ok = false, Cancelled = true, Msg = "已取消演算", Pops = pops, ElapsedSeconds = sw.Elapsed.TotalSeconds };
+
+        if (!best.HasValue)
+        {
+            string msg = quotaMode
+                ? $"生命石上限 {maxFields} 内未找到满足精确配额[{string.Join(", ", Enumerable.Range(0, fwN).Select(k => $"{fw[k].DisplayText}:{quotaReqs![k]}"))}]的路线"
+                : (useWhitelist
+                    ? $"生命石上限 {maxFields} 内未找到 {targetN} 个命中[{string.Join(", ", fw.Select(x => x.DisplayText))}]的路线"
+                    : $"生命石上限 {maxFields} 内未找到 {targetN} 个 SSR/专属（可加大预算）");
+            return new AutoRouteResult { Ok = false, Msg = msg, Pops = pops, ElapsedSeconds = sw.Elapsed.TotalSeconds };
+        }
+
+        var sortedPlans = foundPlans
+            .OrderBy(p => p.Cost)
+            .ThenByDescending(p => p.EndIdx)
+            .ThenBy(p => p.Fields)
+            .ToList();
+        var plans = collectPlans > 0 ? sortedPlans.Take(collectPlans).ToList() : sortedPlans;
+
+        var (bEnd, bHits) = ReplayAp(best.Value.Segs);
+        progress?.Report(new SearchProgress("done", pops, best.Value.Cost, bEnd));
+
+        return new AutoRouteResult
+        {
+            Ok = true,
+            Cancelled = cancelled,
+            Cost = best.Value.Cost,
+            Fields = best.Value.Segs.Sum(s => s.P + 1 + s.Q),
+            Segs = best.Value.Segs,
+            EndIdx = bEnd,
+            Hits = bHits,
+            Plans = plans,
+            Optimal = exact && !cancelled,
+            Pops = pops,
+            ModelConfidence = "manual",
+            Gated = false,
+            AnchorIdx18 = idx0,
+            ElapsedSeconds = sw.Elapsed.TotalSeconds,
+        };
+    }
+
+    public TreeSearchResult DoSearch(
+        RngState s18,
+        int idx0,
+        List<int> xArr,
+        List<int> yArr,
+        int z,
+        int mult,
+        string? want = null,
+        CancellationToken ct = default)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        if (mult < 1 || mult > 5)
+            return new TreeSearchResult { Ok = false, Msg = $"无效倍率 {mult} (可选 1..5)" };
+        if (xArr.Count == 0 || yArr.Count == 0)
+            return new TreeSearchResult { Ok = false, Msg = "x 或 y 为空" };
+
+        while (xArr.Count < z) xArr.Add(xArr[^1]);
+        while (yArr.Count < z) yArr.Add(yArr[^1]);
+        xArr = xArr.Take(z).ToList();
+        yArr = yArr.Take(z).ToList();
+
+        for (int k = 0; k < z; k++)
+            if (xArr[k] > yArr[k])
+                return new TreeSearchResult { Ok = false, Msg = $"段{k + 1}: x({xArr[k]}) > y({yArr[k]})，请检查" };
+
+        var filterItems = ParseFilterItems(want);
+
+        (RngState S, int Idx, List<(int Bat, int Pos, int Jpos, int V, int Gv, int? Fv)> Hits) Simulate(int rate, RngState s, int idx, int n)
+        {
+            var hits = new List<(int, int, int, int, int, int?)>();
+            for (int bat = 1; bat <= n; bat++)
+            {
+                for (int pos = 0; pos < 6; pos++)
+                {
+                    for (int rep = 0; rep < mult; rep++)
+                    {
+                        idx += 1; s = s.Fwd();
+                        int v = RngState.Range(s.W, 0, 10000);
+                        if (v >= rate) continue;
+                        idx += 1; s = s.Fwd();
+                        int gv = RngState.Range(s.W, 0, 10000);
+                        int? fv = null;
+                        if (!IsOwn(gv))
+                        {
+                            idx += 1; s = s.Fwd();
+                            fv = RngState.Range(s.W, 0, FamRange(gv));
+                        }
+                        int jpos = idx - (fv.HasValue ? 2 : 1);
+                        hits.Add((bat, pos, jpos, v, gv, fv));
+                    }
+                }
+            }
+            return (s, idx, hits);
+        }
+
+        var paths = new List<TreePathRecord>
+        {
+            new() { S = s18, Idx = idx0 },
+        };
+
+        for (int seg = 1; seg <= z; seg++)
+        {
+            if (ct.IsCancellationRequested)
+                return new TreeSearchResult { Ok = false, Cancelled = true, Msg = "已取消搜索", ElapsedSeconds = sw.Elapsed.TotalSeconds };
+            int xk = xArr[seg - 1], yk = yArr[seg - 1];
+            var next = new List<TreePathRecord>();
+            foreach (var p in paths)
+            {
+                if (ct.IsCancellationRequested)
+                    return new TreeSearchResult { Ok = false, Cancelled = true, Msg = "已取消搜索", ElapsedSeconds = sw.Elapsed.TotalSeconds };
+                var (sx, ix, hx) = Simulate(100, p.S, p.Idx, xk);
+                var baseHits = hx.Select(h => new RawHit(seg, "N", h.Bat, h.Pos, h.Jpos, h.V, h.Gv, h.Fv)).ToList();
+
+                for (int n = xk; n <= yk; n++)
+                {
+                    RngState ss = sx;
+                    int ii = ix;
+                    var hh = new List<RawHit>(baseHits);
+                    for (int extra = 0; extra < n - xk; extra++)
+                    {
+                        var (s2, i2, h2) = Simulate(100, ss, ii, 1);
+                        ss = s2; ii = i2;
+                        foreach (var h in h2)
+                            hh.Add(new RawHit(seg, "N", xk + 1 + extra, h.Pos, h.Jpos, h.V, h.Gv, h.Fv));
+                    }
+
+                    var bh = new List<RawHit>();
+                    for (int k = 0; k < 6 * mult; k++)
+                    {
+                        ii += 1; ss = ss.Fwd();
+                        int bv = RngState.Range(ss.W, 0, 10000);
+                        if (bv >= 500) continue;
+                        ii += 1; ss = ss.Fwd();
+                        int gv = RngState.Range(ss.W, 0, 10000);
+                        int? fv = null;
+                        if (!IsOwn(gv))
+                        {
+                            ii += 1; ss = ss.Fwd();
+                            fv = RngState.Range(ss.W, 0, FamRange(gv));
+                        }
+                        int jpos = ii - (fv.HasValue ? 2 : 1);
+                        bh.Add(new RawHit(seg, "B", 1, k / mult, jpos, bv, gv, fv));
+                    }
+
+                    var route = new List<int>(p.Route) { n };
+                    var allH = new List<RawHit>(p.Hits.Count + hh.Count);
+                    allH.AddRange(p.Hits); allH.AddRange(hh);
+                    var allBh = new List<RawHit>(p.BossHits.Count + bh.Count);
+                    allBh.AddRange(p.BossHits); allBh.AddRange(bh);
+
+                    next.Add(ComputeQuality(new TreePathRecord
+                    {
+                        S = ss,
+                        Idx = ii,
+                        Route = route,
+                        Hits = allH,
+                        BossHits = allBh,
+                    }));
+                }
+            }
+            paths = next;
+        }
+
+        if (filterItems.Count > 0)
+        {
+            paths = paths.Where(p => p.Hits.Concat(p.BossHits).Any(h => DropFilterOk(h, filterItems))).ToList();
+        }
+
+        paths.Sort((a, b) =>
+        {
+            int c = b.SsrCount.CompareTo(a.SsrCount); if (c != 0) return c;
+            c = a.KthSsrBattle.CompareTo(b.KthSsrBattle); if (c != 0) return c;
+            return b.TotalDrops.CompareTo(a.TotalDrops);
+        });
+
+        return new TreeSearchResult
+        {
+            Ok = true,
+            Paths = paths,
+            Mult = mult,
+            YArr = yArr,
+            AnchorIdx = idx0,
+            ElapsedSeconds = sw.Elapsed.TotalSeconds,
+        };
+    }
+
+    private TreePathRecord ComputeQuality(TreePathRecord p)
+    {
+        var pre = new int[p.Route.Count + 1];
+        for (int i = 0; i < p.Route.Count; i++)
+            pre[i + 1] = pre[i] + p.Route[i] + 1;
+
+        int ssr = 0, sr = 0, r = 0;
+        var ssrBattles = new List<int>();
+        foreach (var h in p.Hits.Concat(p.BossHits).OrderBy(x => x.Jpos))
+        {
+            var (_, _, _, rk2) = Resolve(h.Gv, h.Fv, "ja");
+            if (rk2 == "SSR通用" || rk2 == "SSR专属")
+            {
+                ssr += 1;
+                int bat = h.Tag == "B"
+                    ? pre[h.SegIdx - 1] + p.Route[h.SegIdx - 1] + 1
+                    : pre[h.SegIdx - 1] + h.Battle;
+                ssrBattles.Add(bat);
+            }
+            else if (rk2 == "SR") sr += 1;
+            else r += 1;
+        }
+        ssrBattles.Sort();
+        int kth = ssrBattles.Count > 0 ? ssrBattles[ssr - 1] : 0;
+
+        return new TreePathRecord
+        {
+            S = p.S,
+            Idx = p.Idx,
+            Route = p.Route,
+            Hits = p.Hits,
+            BossHits = p.BossHits,
+            SsrCount = ssr,
+            SrCount = sr,
+            RCount = r,
+            KthSsrBattle = kth,
+        };
+    }
+
+    public WordQueryResult WordQuery(
+        RngState s18,
+        int idx0,
+        List<string> words,
+        int maxStamina = 20000,
+        int count = 1,
+        CancellationToken ct = default)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var nameToLids = new Dictionary<string, List<int>>();
+        foreach (var ab in _data.Abilities.Values)
+        {
+            foreach (string nm in _data.NamesAll(ab.Id))
+            {
+                if (!nameToLids.TryGetValue(nm, out var list))
+                {
+                    list = [];
+                    nameToLids[nm] = list;
+                }
+                list.Add(ab.Id);
+            }
+        }
+        nameToLids.TryAdd("专属", [ExclLid]);
+
+        var wl = words.Where(w => nameToLids.ContainsKey(w)).Distinct().ToList();
+        if (wl.Count == 0)
+            return new WordQueryResult { Ok = false, Msg = "没有可查询的词条" };
+
+        count = Math.Max(1, count);
+        var lidToWordIndices = new Dictionary<int, List<int>>();
+        for (int wi = 0; wi < wl.Count; wi++)
+        {
+            foreach (int l in nameToLids[wl[wi]])
+            {
+                if (!lidToWordIndices.TryGetValue(l, out var wlist))
+                {
+                    wlist = [];
+                    lidToWordIndices[l] = wlist;
+                }
+                wlist.Add(wi);
+            }
+        }
+
+        int scan = maxStamina * 130 + 400;
+        int initCap = Math.Min(scan, 524288);
+        var ws = new uint[initCap];
+        var vv = new int[initCap];
+        int generated = 0;
+        RngState sGen = s18;
+
+        bool Ensure(int needed)
+        {
+            if (needed > scan) needed = scan;
+            if (needed <= generated) return true;
+            if (needed > ws.Length)
+            {
+                int newLen = ws.Length;
+                while (newLen < needed) newLen = Math.Min(scan, newLen * 2);
+                Array.Resize(ref ws, newLen);
+                Array.Resize(ref vv, newLen);
+            }
+            RngState s = sGen;
+            for (int i = generated; i < needed; i++)
+            {
+                if ((i & 0xFFFF) == 0 && ct.IsCancellationRequested)
+                {
+                    sGen = s;
+                    generated = i;
+                    return false;
+                }
+                s = s.Fwd();
+                uint w = s.W;
+                ws[i] = w;
+                vv[i] = RngState.Range10000(w);
+            }
+            sGen = s;
+            generated = needed;
+            return true;
+        }
+
+        int baseIdx = idx0 + 1;
+        int n1 = scan;
+        int ownThr = _ownThreshold;
+
+        int SegNet(int cur)
+        {
+            int i2 = cur;
+            for (int rnd = 0; rnd < 21; rnd++)
+            {
+                int rate = rnd != 20 ? 100 : 500;
+                for (int k = 0; k < 6; k++)
+                {
+                    i2 += 1;
+                    int o = i2 - baseIdx;
+                    if (o >= n1) return i2;
+                    if (o + 2 > generated && !Ensure(o + 65536)) return i2;
+                    if (vv[o] < rate)
+                    {
+                        int go = o + 1;
+                        if (go >= n1) go = n1 - 1;
+                        int g2 = vv[go];
+                        if (g2 < ownThr) i2 += 1;
+                    }
+                }
+            }
+            return i2;
+        }
+
+        int sample = Math.Min(maxStamina, 3000);
+        int curPos = idx0;
+        long total = 0;
+        for (int k = 0; k < sample; k++)
+        {
+            if ((k & 0xFF) == 0 && ct.IsCancellationRequested)
+                return new WordQueryResult { Ok = false, Cancelled = true, Msg = "已取消查询", ElapsedSeconds = sw.Elapsed.TotalSeconds };
+            int nxt = SegNet(curPos);
+            total += nxt - curPos;
+            curPos = nxt;
+        }
+        double avgNet = total / (double)sample;
+
+        var hitLid = new Dictionary<int, List<(int Jpos, int V, int Gv, int? Fv)>>();
+        var wordCounts = new int[wl.Count];
+        int remainingWords = wl.Count;
+        int blockedUntil = -1;
+
+        for (int i = 0; i < n1 - 2 && remainingWords > 0; i++)
+        {
+            if (i + 3 > generated)
+            {
+                if (!Ensure(i + 131072))
+                    return new WordQueryResult { Ok = false, Cancelled = true, Msg = "已取消查询", ElapsedSeconds = sw.Elapsed.TotalSeconds };
+            }
+            if ((i & 0x3FFFF) == 0 && ct.IsCancellationRequested)
+                return new WordQueryResult { Ok = false, Cancelled = true, Msg = "已取消查询", ElapsedSeconds = sw.Elapsed.TotalSeconds };
+
+            int v = vv[i];
+            if (v >= 500) continue;
+            if (i <= blockedUntil) continue;
+
+            int gv = vv[i + 1];
+            bool isOwn = gv >= ownThr;
+            if (v < 100)
+                blockedUntil = i + (isOwn ? 1 : 2);
+
+            int lid;
+            int? fv;
+            if (isOwn)
+            {
+                lid = ExclLid;
+                fv = null;
+            }
+            else if (gv < 8800)
+            {
+                int f = RngState.Range23(ws[i + 2]);
+                lid = 331000000 + f + 1;
+                fv = f;
+            }
+            else if (gv < 9500)
+            {
+                int f = RngState.Range23(ws[i + 2]);
+                lid = 331000100 + f + 1;
+                fv = f;
+            }
+            else
+            {
+                int f = RngState.Range32(ws[i + 2]);
+                lid = 331000200 + f + 1;
+                fv = f;
+            }
+
+            if (!lidToWordIndices.TryGetValue(lid, out var wlist)) continue;
+            if (!hitLid.TryGetValue(lid, out var list))
+            {
+                list = [];
+                hitLid[lid] = list;
+            }
+            list.Add((idx0 + i + 1, v, gv, fv));
+            for (int wi = 0; wi < wlist.Count; wi++)
+            {
+                int idxW = wlist[wi];
+                if (++wordCounts[idxW] == count) remainingWords--;
+            }
+        }
+
+        var entries = new List<WordQueryEntry>(wl.Count);
+        foreach (string w in wl)
+        {
+            var lids = nameToLids[w];
+            var pts = new List<(int Jpos, int V, int Gv, int? Fv)>();
+            foreach (int l in lids)
+                if (hitLid.TryGetValue(l, out var list)) pts.AddRange(list);
+            pts.Sort((a, b) => a.Jpos.CompareTo(b.Jpos));
+            var hitPoints = pts.Take(count).Select(p =>
+            {
+                int d = p.Jpos - idx0;
+                int stam = (int)Math.Floor((d + avgNet - 1.0) / avgNet);
+                return new WordHitPoint(p.Jpos, p.V, p.Gv, p.Fv, d, stam);
+            }).ToList();
+            entries.Add(new WordQueryEntry
+            {
+                QueryWord = w,
+                Lids = lids,
+                Hits = hitPoints,
+                AvgNet = avgNet,
+            });
+        }
+
+        return new WordQueryResult
+        {
+            Ok = true,
+            AnchorIdx = idx0,
+            AvgNet = avgNet,
+            Sample = sample,
+            Entries = entries,
+            ElapsedSeconds = sw.Elapsed.TotalSeconds,
+        };
+    }
+
+    public FloorBattlePlan ComputeFloorBattlePlan(List<FloorInfo> floors, int p, double a, double b, double? enc0 = null)
+    {
+        List<int> Sim(double t)
+        {
+            double carry = (enc0.HasValue && enc0.Value > 0) ? enc0.Value : t;
+            var ks = new List<int>();
+            foreach (var f in floors)
+            {
+                if (DarkTypesArr.Contains(GameData.NormType(f.Type)))
+                {
+                    double w = Math.Max(0.0, f.L);
+                    int k = 0;
+                    while (w >= carry && carry > 0)
+                    {
+                        w -= carry;
+                        k += 1;
+                        carry = t;
+                    }
+                    carry = Math.Max(0.0, carry - w);
+                    ks.Add(k);
+                }
+                else
+                {
+                    int sOn = _data.SymbolsOf(f.Map).OnPath;
+                    if (sOn > 0) carry = t;
+                }
+            }
+            return ks;
+        }
+
+        var ksLo = Sim(b);
+        var ksEx = Sim((a + b) / 2.0);
+        var ksHi = Sim(a);
+        var rows = new List<FloorBattleRow>();
+        int cLo = 0, cEx = 0, cHi = 0, di = 0;
+        foreach (var f in floors)
+        {
+            if (DarkTypesArr.Contains(GameData.NormType(f.Type)))
+            {
+                int kLo = ksLo[di], kEx = ksEx[di], kHi = ksHi[di];
+                rows.Add(new FloorBattleRow(f.Floor, f.Map, f.Type, kLo, kEx, kHi, cLo, cEx, cHi, cLo + kLo, cEx + kEx, cHi + kHi));
+                cLo += kLo; cEx += kEx; cHi += kHi;
+                di += 1;
+            }
+            else if (f.Type == "MonsterHouse")
+            {
+                var (sOn, sTot) = _data.SymbolsOf(f.Map);
+                int sHi = sTot > 0 ? sTot : sOn;
+                rows.Add(new FloorBattleRow(f.Floor, f.Map, f.Type, sOn, sOn, sHi, cLo, cEx, cHi, cLo + sOn, cEx + sOn, cHi + sHi));
+                cLo += sOn; cEx += sOn; cHi += sHi;
+            }
+            else
+            {
+                rows.Add(new FloorBattleRow(f.Floor, f.Map, f.Type, 0, 0, 0, cLo, cEx, cHi, cLo, cEx, cHi));
+            }
+        }
+        var uncappedDarkFloors = floors.Where(f => DarkTypesArr.Contains(GameData.NormType(f.Type)) && FloorCap(f).Cap is null).ToList();
+        var darkFloors = floors.Where(f => DarkTypesArr.Contains(GameData.NormType(f.Type))).ToList();
+        int? topupFloor = uncappedDarkFloors.Count > 0
+            ? uncappedDarkFloors[^1].Floor
+            : (darkFloors.Count > 0 ? darkFloors[^1].Floor : null);
+        int topupN = darkFloors.Count > 0 ? Math.Max(0, p - cLo) : 0;
+        return new FloorBattlePlan(rows, cLo, cEx, cHi, topupFloor, topupN);
+    }
+
+    public (int? Cap, string? Kind) FloorCap(FloorInfo fl)
+    {
+        if (fl.Type == "MonsterHouse")
+        {
+            int tot = _data.SymbolsOf(fl.Map).Total;
+            return (tot > 0 ? tot : null, "怪屋图");
+        }
+        if (GameData.NormType(fl.Type) == "RareEnemy") return (5, "金怪图");
+        return (null, null);
+    }
+}

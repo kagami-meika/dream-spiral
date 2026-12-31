@@ -1,0 +1,582 @@
+<Window x:Class="DreamSpiral.Views.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        Title="梦幻螺旋 · 路线搜索器"
+        MinWidth="1020" MinHeight="620"
+        Width="1320" Height="820"
+        WindowStyle="None"
+        AllowsTransparency="False"
+        ResizeMode="CanResize"
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource BgCanvas}"
+        PreviewKeyDown="OnWindowPreviewKeyDown"
+        Loaded="OnWindowLoaded"
+        DpiChanged="OnWindowDpiChanged"
+        StateChanged="OnWindowStateChanged"
+        Closing="OnWindowClosing">
+
+  <shell:WindowChrome.WindowChrome>
+    <shell:WindowChrome CaptionHeight="34"
+                        CornerRadius="0"
+                        GlassFrameThickness="0"
+                        ResizeBorderThickness="5"
+                        UseAeroCaptionButtons="False"/>
+  </shell:WindowChrome.WindowChrome>
+
+  <Border x:Name="RootBorder"
+          BorderBrush="{DynamicResource BorderDefault}"
+          BorderThickness="1"
+          Background="{DynamicResource BgCanvas}">
+    <Grid>
+      <Grid.RowDefinitions>
+        <RowDefinition Height="34"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="*"/>
+      </Grid.RowDefinitions>
+
+      <!-- ═══ TITLE BAR ═══ -->
+      <Border Grid.Row="0"
+              Background="{DynamicResource BgTitleBar}"
+              BorderBrush="{DynamicResource BorderDefault}"
+              BorderThickness="0,0,0,1">
+        <Grid>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+
+          <!-- Left Title -->
+          <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+            <Rectangle Width="3" Height="13" Fill="{DynamicResource Accent}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+            <TextBlock Text="梦幻螺旋 · 路线搜索器" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
+          </StackPanel>
+
+          <!-- Right Controls + Vector Window Chrome Buttons -->
+          <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" shell:WindowChrome.IsHitTestVisibleInChrome="True">
+            <!-- Live Tracker Toggle -->
+            <ToggleButton x:Name="BtnWatch" Style="{StaticResource PillToggle}" Margin="0,0,5,0" Padding="8,2.5"
+                          Checked="OnWatchToggle" Unchecked="OnWatchToggle"
+                          ToolTip="110ms 实时追踪存档变化、剩余场次与能量/HP 余量">
+              <TextBlock Text="实时追踪" FontSize="11"/>
+            </ToggleButton>
+
+            <!-- Always-On-Top Mini Window Toggle -->
+            <ToggleButton x:Name="BtnMiniWindow" Style="{StaticResource PillToggle}" Margin="0,0,6,0" Padding="8,2.5"
+                          Checked="OnMiniWindowToggle" Unchecked="OnMiniWindowToggle"
+                          ToolTip="打开置顶迷你追踪小窗（自动开启实时追踪）">
+              <TextBlock Text="迷你窗" FontSize="11"/>
+            </ToggleButton>
+
+            <!-- Language Toggle -->
+            <Border Background="{DynamicResource BgInput}" BorderBrush="{DynamicResource BorderDefault}" BorderThickness="1" CornerRadius="0" Margin="0,0,6,0">
+              <StackPanel Orientation="Horizontal">
+                <RadioButton x:Name="RbLangCn" Content="中" IsChecked="True" Margin="0" Checked="OnLangChanged" GroupName="Lang">
+                  <RadioButton.Template>
+                    <ControlTemplate TargetType="RadioButton">
+                      <Border x:Name="Bd" CornerRadius="0" Padding="8,2.5" Background="Transparent">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                      </Border>
+                      <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                          <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Accent}"/>
+                          <Setter Property="Foreground" Value="{DynamicResource TextOnAccent}"/>
+                          <Setter Property="FontWeight" Value="SemiBold"/>
+                        </Trigger>
+                      </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                  </RadioButton.Template>
+                </RadioButton>
+                <RadioButton x:Name="RbLangJa" Content="日" Margin="0" Checked="OnLangChanged" GroupName="Lang">
+                  <RadioButton.Template>
+                    <ControlTemplate TargetType="RadioButton">
+                      <Border x:Name="Bd" CornerRadius="0" Padding="8,2.5" Background="Transparent">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                      </Border>
+                      <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                          <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Accent}"/>
+                          <Setter Property="Foreground" Value="{DynamicResource TextOnAccent}"/>
+                          <Setter Property="FontWeight" Value="SemiBold"/>
+                        </Trigger>
+                      </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                  </RadioButton.Template>
+                </RadioButton>
+              </StackPanel>
+            </Border>
+
+            <!-- Theme Switch -->
+            <Button x:Name="BtnTheme" Click="OnToggleTheme" Padding="8,2.5" Margin="0,0,8,0" ToolTip="切换深浅主题">
+              <StackPanel Orientation="Horizontal">
+                <Path x:Name="IconTheme" Data="{StaticResource IconSun}" Fill="{DynamicResource TextSecondary}" Width="11" Height="11" Stretch="Uniform" Margin="0,0,4,0"/>
+                <TextBlock x:Name="TxtTheme" Text="浅色" FontSize="11"/>
+              </StackPanel>
+            </Button>
+
+            <Rectangle Width="1" Height="16" Fill="{DynamicResource BorderDefault}" VerticalAlignment="Center" Margin="0,0,2,0"/>
+
+            <Button x:Name="BtnMin" Style="{StaticResource ChromeButton}" Click="OnMinimizeClick" ToolTip="最小化">
+              <Path Data="M0,4.5 H10" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1" Width="10" Height="10" SnapsToDevicePixels="True"/>
+            </Button>
+            <Button x:Name="BtnMax" Style="{StaticResource ChromeButton}" Click="OnMaximizeClick" ToolTip="最大化">
+              <Path x:Name="IconMax" Data="M0.5,0.5 H9.5 V9.5 H0.5 Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1" Width="10" Height="10" SnapsToDevicePixels="True"/>
+            </Button>
+            <Button x:Name="BtnClose" Style="{StaticResource ChromeCloseButton}" Click="OnCloseClick" ToolTip="关闭">
+              <Path Data="M0.5,0.5 L9.5,9.5 M9.5,0.5 L0.5,9.5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.1" Width="10" Height="10" SnapsToDevicePixels="True"/>
+            </Button>
+          </StackPanel>
+        </Grid>
+      </Border>
+
+      <!-- Slim 2px Busy Progress Line -->
+      <ProgressBar Grid.Row="1" x:Name="PbBusy" Visibility="Collapsed" IsIndeterminate="True" Height="2"/>
+
+      <!-- ═══ ANCHOR STATUS STRIP ═══ -->
+      <Border Grid.Row="2"
+              Background="{DynamicResource BgCard}"
+              BorderBrush="{DynamicResource BorderDefault}"
+              BorderThickness="0,0,0,1"
+              Padding="12,7">
+        <StackPanel>
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto"/>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- Seed Status Tag -->
+            <Border Grid.Column="0" x:Name="BadgeSeed"
+                    Background="{DynamicResource WarningBg}"
+                    BorderBrush="{DynamicResource WarningBorder}"
+                    BorderThickness="1" CornerRadius="0"
+                    Padding="7,2" Margin="0,0,10,0" VerticalAlignment="Center">
+              <TextBlock x:Name="TxtSeedStatus" Text="待检测" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource WarningText}"/>
+            </Border>
+
+            <!-- Live Maze Status -->
+            <StackPanel Grid.Column="1" Orientation="Vertical" VerticalAlignment="Center" Margin="0,0,10,0">
+              <TextBlock x:Name="TxtAnchorLiveSummary" Text="迷宫实况: 未读取" FontSize="12" Foreground="{DynamicResource TextSecondary}" TextTrimming="CharacterEllipsis"/>
+              <TextBlock x:Name="TxtLiveAlertInline" Text="" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource WarningText}" TextTrimming="CharacterEllipsis" Visibility="Collapsed" Margin="0,2,0,0"/>
+            </StackPanel>
+
+            <!-- Seed Actions -->
+            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+              <ComboBox x:Name="CmbClearTurns" Width="56" FontSize="11" Padding="5,2.5" Margin="0,0,5,0"
+                        SelectionChanged="OnMainTurnsChanged" ToolTip="清场回合数（用于估算能量与HP还能打几战）">
+                <ComboBoxItem Content="1T" Tag="1" IsSelected="True"/>
+                <ComboBoxItem Content="2T" Tag="2"/>
+                <ComboBoxItem Content="3T" Tag="3"/>
+                <ComboBoxItem Content="4T" Tag="4"/>
+              </ComboBox>
+              <Button x:Name="BtnCalibrate" Style="{StaticResource AccentButton}" Click="OnCalibrateClick" Padding="10,3.5" Margin="0,0,5,0" ToolTip="快捷键 F5">
+                <TextBlock Text="读档"/>
+              </Button>
+              <Button Click="OnBrowseSeedClick" Padding="9,3.5" Margin="0,0,5,0" ToolTip="手动指定 _bcdb0_ 存档文件">
+                <TextBlock Text="浏览"/>
+              </Button>
+              <ToggleButton x:Name="BtnManualDrawer" Style="{StaticResource PillToggle}" Margin="0" Padding="9,3.5"
+                            Checked="OnManualDrawerChanged" Unchecked="OnManualDrawerChanged">
+                <TextBlock x:Name="TxtManualDrawer" Text="手动校准 ▾"/>
+              </ToggleButton>
+            </StackPanel>
+          </Grid>
+
+          <!-- Expandable Manual Calibration Drawer -->
+          <Border x:Name="PanelManualDrawer" Visibility="Collapsed" Style="{StaticResource SubCard}" Margin="0,8,0,0" Padding="8,7">
+            <StackPanel>
+              <Grid Margin="0,0,0,6">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="路径" Style="{StaticResource FieldLabel}" Margin="0,0,8,0"/>
+                <TextBox Grid.Column="1" x:Name="TxtSeedPath" FontFamily="{StaticResource MonoFont}" FontSize="11" IsReadOnly="True" Foreground="{DynamicResource TextSecondary}"/>
+                <Button Grid.Column="2" Content="复制状态" Margin="6,0,0,0" Padding="8,3" Click="OnCopyAnchorState"/>
+              </Grid>
+
+              <Grid Margin="0,0,0,5">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="74"/>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="s18 掉落流" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource RarityExclText}" VerticalAlignment="Center"/>
+                <TextBlock Grid.Column="1" Text="x" Style="{StaticResource FieldLabel}" Margin="6,0,4,0"/>
+                <TextBox Grid.Column="2" x:Name="TxtS18X" FontFamily="{StaticResource MonoFont}"/>
+                <TextBlock Grid.Column="3" Text="y" Style="{StaticResource FieldLabel}" Margin="8,0,4,0"/>
+                <TextBox Grid.Column="4" x:Name="TxtS18Y" FontFamily="{StaticResource MonoFont}"/>
+                <TextBlock Grid.Column="5" Text="z" Style="{StaticResource FieldLabel}" Margin="8,0,4,0"/>
+                <TextBox Grid.Column="6" x:Name="TxtS18Z" FontFamily="{StaticResource MonoFont}"/>
+                <TextBlock Grid.Column="7" Text="w" Style="{StaticResource FieldLabel}" Margin="8,0,4,0"/>
+                <TextBox Grid.Column="8" x:Name="TxtS18W" FontFamily="{StaticResource MonoFont}"/>
+                <TextBlock Grid.Column="9" Text="idx" Style="{StaticResource FieldLabel}" Margin="8,0,4,0"/>
+                <TextBox Grid.Column="10" x:Name="TxtS18Idx" FontFamily="{StaticResource MonoFont}"/>
+              </Grid>
+
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="74"/>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="s14 地图流" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentHover}" VerticalAlignment="Center"/>
+                <TextBlock Grid.Column="1" Text="x" Style="{StaticResource FieldLabel}" Margin="6,0,4,0"/>
+                <TextBox Grid.Column="2" x:Name="TxtS14X" FontFamily="{StaticResource MonoFont}"/>
+                <TextBlock Grid.Column="3" Text="y" Style="{StaticResource FieldLabel}" Margin="8,0,4,0"/>
+                <TextBox Grid.Column="4" x:Name="TxtS14Y" FontFamily="{StaticResource MonoFont}"/>
+                <TextBlock Grid.Column="5" Text="z" Style="{StaticResource FieldLabel}" Margin="8,0,4,0"/>
+                <TextBox Grid.Column="6" x:Name="TxtS14Z" FontFamily="{StaticResource MonoFont}"/>
+                <TextBlock Grid.Column="7" Text="w" Style="{StaticResource FieldLabel}" Margin="8,0,4,0"/>
+                <TextBox Grid.Column="8" x:Name="TxtS14W" FontFamily="{StaticResource MonoFont}"/>
+                <TextBlock Grid.Column="9" Text="idx" Style="{StaticResource FieldLabel}" Margin="8,0,4,0"/>
+                <TextBox Grid.Column="10" x:Name="TxtS14Idx" FontFamily="{StaticResource MonoFont}"/>
+                <Button Grid.Column="11" Content="清空" Margin="6,0,0,0" Padding="8,3" Click="OnClearAnchors"/>
+              </Grid>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </Border>
+
+      <!-- ═══ MAIN 2-TAB WORKSPACE ═══ -->
+      <TabControl Grid.Row="3" x:Name="MainTabs" Margin="10,4,10,10">
+
+        <!-- ──────── TAB 1: 全自动路线（宽屏三栏工作台） ──────── -->
+        <TabItem Header="全自动路线">
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="340" MinWidth="290" MaxWidth="480"/>
+              <ColumnDefinition Width="7"/>
+              <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- LEFT SIDEBAR: Params (Top) + Candidate Plans (Bottom) -->
+            <Grid Grid.Column="0">
+              <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="8"/>
+                <RowDefinition Height="*"/>
+              </Grid.RowDefinitions>
+
+              <!-- Compact Params Card -->
+              <Border Grid.Row="0" Style="{StaticResource Card}" Padding="10,9">
+                <StackPanel>
+                  <!-- Model Gate + Live State -->
+                  <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="Auto"/>
+                      <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Border x:Name="BadgeModelGate" Background="{DynamicResource SuccessBg}" BorderBrush="{DynamicResource SuccessBorder}" BorderThickness="1" CornerRadius="0" Padding="6,1.5" Margin="0,0,7,0">
+                      <TextBlock x:Name="TxtModelGate" Text="已标定" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource SuccessText}"/>
+                    </Border>
+                    <TextBlock Grid.Column="1" x:Name="TxtArState" Text="读档后点击演算" Style="{StaticResource MutedText}" TextTrimming="CharacterEllipsis"/>
+                  </Grid>
+
+                  <!-- Numeric Params Row (1x2) -->
+                  <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="6"/>
+                      <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0">
+                      <TextBlock Text="目标数量" Style="{StaticResource FieldLabel}" FontSize="11" Margin="0,0,0,3" ToolTip="要拿到的目标掉落总数（留空筛选词时指任意 SSR/专属）"/>
+                      <TextBox x:Name="TxtArN" Text="1" ToolTip="要拿到的目标掉落总数（留空筛选词时指任意 SSR/专属）"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2">
+                      <TextBlock Text="生命石上限" Style="{StaticResource FieldLabel}" FontSize="11" Margin="0,0,0,3" ToolTip="整条路线允许消耗的最大生命石数"/>
+                      <TextBox x:Name="TxtArBudget" Text="200" ToolTip="整条路线允许消耗的最大生命石数"/>
+                    </StackPanel>
+                  </Grid>
+
+                  <!-- Multiplier Row -->
+                  <Grid Margin="0,0,0,8">
+                    <Grid.RowDefinitions>
+                      <RowDefinition Height="Auto"/>
+                      <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <DockPanel Grid.Row="0" Margin="0,0,0,4">
+                      <TextBlock Text="生命石倍率" Style="{StaticResource FieldLabel}" FontSize="11"/>
+                      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <RadioButton x:Name="RbArAutoMult" Content="自动" IsChecked="True" GroupName="ArMult" Checked="OnArMultModeChanged" Margin="0,0,8,0"/>
+                        <RadioButton x:Name="RbArFixMult" Content="固定" GroupName="ArMult" Checked="OnArMultModeChanged" Margin="0"/>
+                      </StackPanel>
+                    </DockPanel>
+                    <UniformGrid Grid.Row="1" Columns="5">
+                      <ToggleButton x:Name="TgArM1" Style="{StaticResource PillToggle}" Content="1x" IsChecked="True" Click="OnArMultPillClick" Margin="0,0,3,0"/>
+                      <ToggleButton x:Name="TgArM2" Style="{StaticResource PillToggle}" Content="2x" IsChecked="True" Click="OnArMultPillClick" Margin="0,0,3,0"/>
+                      <ToggleButton x:Name="TgArM3" Style="{StaticResource PillToggle}" Content="3x" IsChecked="True" Click="OnArMultPillClick" Margin="0,0,3,0"/>
+                      <ToggleButton x:Name="TgArM4" Style="{StaticResource PillToggle}" Content="4x" IsChecked="True" Click="OnArMultPillClick" Margin="0,0,3,0"/>
+                      <ToggleButton x:Name="TgArM5" Style="{StaticResource PillToggle}" Content="5x" IsChecked="True" Click="OnArMultPillClick" Margin="0"/>
+                    </UniformGrid>
+                  </Grid>
+
+                  <!-- Filter Words Row (Whitelist OR by default) -->
+                  <StackPanel Margin="0,0,0,6">
+                    <TextBlock Text="筛选词" Style="{StaticResource FieldLabel}" FontSize="11" Margin="0,0,0,3"/>
+                    <TextBox x:Name="TxtArFilter" ToolTip="逗号分隔，留空 = 任意 SSR/专属；填写后命中其中任一词条即计入目标数量（不约束其他掉落）"/>
+                  </StackPanel>
+
+                  <!-- Collapsible Advanced Section -->
+                  <Expander Header="高级" Style="{StaticResource CompactExpander}" IsExpanded="False" Margin="0,0,0,8" FontSize="11">
+                    <Border Background="{DynamicResource BgSubtle}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="0" Padding="8,7" Margin="0,4,0,0">
+                      <StackPanel>
+                        <StackPanel Margin="0,0,0,7">
+                          <TextBlock Text="精确配额（词条:数量）" Style="{StaticResource FieldLabel}" FontSize="10.5" Margin="0,0,0,3"/>
+                          <TextBox x:Name="TxtArQuota" ToolTip="指定每个词条各自至少要拿几个，逗号分隔，如：意氣沖天:1, 暖身運動:1；填写后按配额搜索，不约束其他掉落"/>
+                        </StackPanel>
+                        <Grid Margin="0,0,0,7">
+                          <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="6"/>
+                            <ColumnDefinition Width="*"/>
+                          </Grid.ColumnDefinitions>
+                          <StackPanel Grid.Column="0">
+                            <TextBlock Text="预筛搜索数(万)" Style="{StaticResource FieldLabel}" FontSize="10.5" Margin="0,0,0,3"/>
+                            <TextBox x:Name="TxtArPreNodes" Text="20" ToolTip="快速初筛上限（单位：万），填 0 跳过初筛"/>
+                          </StackPanel>
+                          <StackPanel Grid.Column="2">
+                            <TextBlock Text="精搜搜索数(万)" Style="{StaticResource FieldLabel}" FontSize="10.5" Margin="0,0,0,3"/>
+                            <TextBox x:Name="TxtArNodes" Text="100" ToolTip="深度搜索上限（单位：万）；开启地图约束时填 0 仅跑初筛"/>
+                          </StackPanel>
+                        </Grid>
+                        <CheckBox x:Name="ChkArMapConstraint" Content="地图约束（按实际楼层规划分岔与绕路）" IsChecked="True" FontSize="11" ToolTip="勾选：按实际楼层地图规划路线与绕路补战；取消：仅按掉落流快速找词条组合"/>
+                      </StackPanel>
+                    </Border>
+                  </Expander>
+
+                  <!-- Scope + Primary Action Row -->
+                  <Grid>
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                      <RadioButton x:Name="RbArOut" Content="迷宫外" IsChecked="True" GroupName="ArScope" Checked="OnArScopeChanged" Margin="0,0,8,0"/>
+                      <RadioButton x:Name="RbArIn" Content="迷宫内" IsEnabled="False" GroupName="ArScope" Checked="OnArScopeChanged" Margin="0,0,6,0"/>
+                      <Button x:Name="BtnArFirstCfg" Content="首段" IsEnabled="False" Click="OnArFirstSetupClick" Padding="7,3" FontSize="11"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                      <Button x:Name="BtnArExport" Content="导出" IsEnabled="False" Click="OnArExportClick" Padding="8,4" Margin="0,0,5,0"/>
+                      <Button x:Name="BtnArRun" Style="{StaticResource AccentButton}" Content="演算" Click="OnArRunClick" Padding="14,4" ToolTip="快捷键 Ctrl+Enter"/>
+                      <Button x:Name="BtnCancel" Style="{StaticResource DangerButton}" Content="停止" Visibility="Collapsed" Click="OnCancelClick" Padding="14,4" ToolTip="快捷键 Esc"/>
+                    </StackPanel>
+                  </Grid>
+                </StackPanel>
+              </Border>
+
+              <!-- Candidate Plans List -->
+              <Border Grid.Row="2" Style="{StaticResource Card}" Padding="0" ClipToBounds="True">
+                <Grid>
+                  <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                  </Grid.RowDefinitions>
+                  <Border Grid.Row="0" Background="{DynamicResource BgSubtle}" BorderBrush="{DynamicResource BorderDefault}" BorderThickness="0,0,0,1" Padding="10,5">
+                    <TextBlock x:Name="TxtArPlansTitle" Text="候选方案" Style="{StaticResource SectionTitle}" FontSize="11.5"/>
+                  </Border>
+                  <DataGrid Grid.Row="1" x:Name="DgArPlans" SelectionChanged="OnArPlanSelected" BorderThickness="0">
+                    <DataGrid.Columns>
+                      <DataGridTextColumn Header="方案" Binding="{Binding RankLabel}" SortMemberPath="Index" Width="62" MinWidth="54"/>
+                      <DataGridTextColumn Header="路线摘要" Binding="{Binding RouteSummary}" CanUserSort="False" Width="*" MinWidth="100"/>
+                      <DataGridTextColumn Header="轮数" Binding="{Binding Rounds}" Width="44" MinWidth="40"/>
+                      <DataGridTextColumn Header="场数" Binding="{Binding Fields}" Width="44" MinWidth="40"/>
+                      <DataGridTextColumn Header="生命石" Binding="{Binding Cost}" Width="52" MinWidth="46"/>
+                    </DataGrid.Columns>
+                  </DataGrid>
+                </Grid>
+              </Border>
+            </Grid>
+
+            <GridSplitter Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Stretch" Width="7"/>
+
+            <!-- RIGHT MAIN AREA: Side-by-Side Execution Guide (Left) + Target Drops (Right) -->
+            <Grid Grid.Column="2">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="1.15*" MinWidth="300"/>
+                <ColumnDefinition Width="7"/>
+                <ColumnDefinition Width="*" MinWidth="260"/>
+              </Grid.ColumnDefinitions>
+
+              <!-- MIDDLE COLUMN: Execution Guide -->
+              <Border Grid.Column="0" Style="{StaticResource Card}" Padding="0">
+                <Grid>
+                  <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                  </Grid.RowDefinitions>
+                  <Border Grid.Row="0" Background="{DynamicResource BgSubtle}" BorderBrush="{DynamicResource BorderDefault}" BorderThickness="0,0,0,1" Padding="10,5">
+                    <Grid>
+                      <TextBlock Text="执行指引" Style="{StaticResource SectionTitle}" FontSize="11.5" VerticalAlignment="Center"/>
+                      <Button x:Name="BtnArCopyPlan" Content="复制路线" HorizontalAlignment="Right" Padding="8,2" FontSize="11" Visibility="Collapsed" Click="OnArCopyPlanClick"/>
+                    </Grid>
+                  </Border>
+                  <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="10,8">
+                    <StackPanel x:Name="PanelArGuide">
+                      <TextBlock Text="读档后点击左侧「演算」生成路线。" Style="{StaticResource MutedText}" Margin="2,4"/>
+                    </StackPanel>
+                  </ScrollViewer>
+                </Grid>
+              </Border>
+
+              <GridSplitter Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Stretch" Width="7"/>
+
+              <!-- RIGHT COLUMN: Target Drops -->
+              <Border Grid.Column="2" Style="{StaticResource Card}" Padding="0">
+                <Grid>
+                  <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                  </Grid.RowDefinitions>
+                  <Border Grid.Row="0" Background="{DynamicResource BgSubtle}" BorderBrush="{DynamicResource BorderDefault}" BorderThickness="0,0,0,1" Padding="10,5">
+                    <Grid>
+                      <TextBlock x:Name="TxtArDropsTitle" Text="目标掉落" Style="{StaticResource SectionTitle}" FontSize="11.5" VerticalAlignment="Center"/>
+                      <CheckBox x:Name="ChkArShowLowRarity" Content="显示 R/SR" IsChecked="False" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0" FontSize="11"
+                                Checked="OnArShowLowRarityChanged" Unchecked="OnArShowLowRarityChanged"/>
+                    </Grid>
+                  </Border>
+                  <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="10,8">
+                    <StackPanel x:Name="PanelArDrops">
+                      <TextBlock Text="演算后在此查看 SSR / 专属掉落与对应编队站位。" Style="{StaticResource MutedText}" Margin="2,4"/>
+                    </StackPanel>
+                  </ScrollViewer>
+                </Grid>
+              </Border>
+            </Grid>
+          </Grid>
+        </TabItem>
+
+        <!-- ──────── TAB 2: 词条查询 ──────── -->
+        <TabItem Header="词条查询">
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="1.15*" MinWidth="360"/>
+              <ColumnDefinition Width="8"/>
+              <ColumnDefinition Width="*" MinWidth="340"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- Left: Single-Click Ability Selector -->
+            <Border Grid.Column="0" Style="{StaticResource Card}" Padding="0">
+              <Grid>
+                <Grid.RowDefinitions>
+                  <RowDefinition Height="Auto"/>
+                  <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <StackPanel Grid.Row="0" Margin="10,8,10,7">
+                  <Grid Margin="0,0,0,6">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="TxtWqFilter" TextChanged="OnWqFilterChanged" ToolTip="筛选潜在特性名称或效果"/>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="6,0,0,0">
+                      <Button Content="全选" Click="OnWqSelAllClick" Padding="8,3.5" Margin="0,0,4,0"/>
+                      <Button Content="清空" Click="OnWqSelNoneClick" Padding="8,3.5"/>
+                    </StackPanel>
+                  </Grid>
+                  <Grid>
+                    <WrapPanel VerticalAlignment="Center">
+                      <ToggleButton x:Name="TgWqR" Style="{StaticResource PillToggle}" Content="R" Checked="OnWqRarityChanged" Unchecked="OnWqRarityChanged"/>
+                      <ToggleButton x:Name="TgWqSr" Style="{StaticResource PillToggle}" Content="SR" Checked="OnWqRarityChanged" Unchecked="OnWqRarityChanged"/>
+                      <ToggleButton x:Name="TgWqSsr" Style="{StaticResource PillToggle}" Content="SSR通用" IsChecked="True" Checked="OnWqRarityChanged" Unchecked="OnWqRarityChanged"/>
+                      <ToggleButton x:Name="TgWqExcl" Style="{StaticResource PillToggle}" Content="专属" IsChecked="True" Checked="OnWqRarityChanged" Unchecked="OnWqRarityChanged"/>
+                    </WrapPanel>
+                    <TextBlock x:Name="TxtWqSelCount" Text="已选 0 个" Style="{StaticResource MutedText}" HorizontalAlignment="Right"/>
+                  </Grid>
+                </StackPanel>
+
+                <DataGrid Grid.Row="1" x:Name="DgWqAbilities"
+                          SelectionMode="Single"
+                          BorderThickness="0,1,0,0"
+                          PreviewMouseLeftButtonDown="OnWqAbilityRowClick">
+                  <DataGrid.Columns>
+                    <DataGridTemplateColumn Header="" Width="34" CanUserResize="False" CanUserSort="False">
+                      <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                          <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0"/>
+                        </DataTemplate>
+                      </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                    <DataGridTextColumn Header="潜在特性" Binding="{Binding DisplayName}" Width="1.15*" MinWidth="120"/>
+                    <DataGridTextColumn Header="稀有度" Binding="{Binding RankDisplay}" Width="68" MinWidth="62"/>
+                    <DataGridTextColumn Header="效果" Binding="{Binding Effect}" Width="1.9*" MinWidth="180"/>
+                  </DataGrid.Columns>
+                </DataGrid>
+              </Grid>
+            </Border>
+
+            <!-- Right: Results -->
+            <Border Grid.Column="2" Style="{StaticResource Card}" Padding="0">
+              <Grid>
+                <Grid.RowDefinitions>
+                  <RowDefinition Height="Auto"/>
+                  <RowDefinition Height="Auto"/>
+                  <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <WrapPanel Grid.Row="0" VerticalAlignment="Center" Margin="10,8,10,7">
+                  <TextBlock Text="每词条" Style="{StaticResource FieldLabel}" Margin="0,0,5,0"/>
+                  <TextBox x:Name="TxtWqCount" Text="3" Width="50" Margin="0,0,5,0"/>
+                  <TextBlock Text="次" Style="{StaticResource FieldLabel}" Margin="0,0,10,0"/>
+                  <Button x:Name="BtnWqRun" Style="{StaticResource AccentButton}" Content="查询" Click="OnWqRunClick" Margin="0,0,5,0"/>
+                  <Button x:Name="BtnWqSendFilter" Content="填入筛选" IsEnabled="False" Click="OnWqSendToFilter" Margin="0,0,5,0" Padding="8,4"/>
+                  <Button x:Name="BtnWqExport" Content="导出 CSV" IsEnabled="False" Click="OnWqExportClick" Padding="8,4"/>
+                </WrapPanel>
+
+                <Border Grid.Row="1" Background="{DynamicResource BgSubtle}" BorderBrush="{DynamicResource BorderDefault}" BorderThickness="0,1,0,1" Padding="10,5">
+                  <Grid>
+                    <TextBlock x:Name="TxtWqMeta" Text="点击左侧词条勾选后查询" Style="{StaticResource MutedText}" TextTrimming="CharacterEllipsis" Margin="0,0,110,0"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                      <RadioButton x:Name="RbWqTimeline" Content="时序" IsChecked="True" Margin="0,0,10,0" GroupName="WqView" Checked="OnWqViewChanged"/>
+                      <RadioButton x:Name="RbWqGrouped" Content="分组" Margin="0" GroupName="WqView" Checked="OnWqViewChanged"/>
+                    </StackPanel>
+                  </Grid>
+                </Border>
+
+                <Grid Grid.Row="2">
+                  <DataGrid x:Name="DgWqTimeline" SelectionMode="Extended" BorderThickness="0">
+                    <DataGrid.Columns>
+                      <DataGridTextColumn Header="#" Binding="{Binding Order}" Width="38" MinWidth="34"/>
+                      <DataGridTextColumn Header="潜在特性" Binding="{Binding AbilityName}" Width="1.25*" MinWidth="120"/>
+                      <DataGridTextColumn Header="稀有度" Binding="{Binding RankDisplay}" Width="68" MinWidth="62"/>
+                      <DataGridTextColumn Header="距当前抽数" Binding="{Binding DistDraws}" Width="82" MinWidth="72"/>
+                      <DataGridTextColumn Header="≈生命石" Binding="{Binding ApproxStamina}" Width="68" MinWidth="58"/>
+                      <DataGridTextColumn Header="判定率" Binding="{Binding RateHint}" Width="82" MinWidth="70"/>
+                    </DataGrid.Columns>
+                  </DataGrid>
+                  <ScrollViewer x:Name="SvWqGrouped" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="10">
+                    <StackPanel x:Name="PanelWqGrouped"/>
+                  </ScrollViewer>
+                </Grid>
+              </Grid>
+            </Border>
+          </Grid>
+        </TabItem>
+      </TabControl>
+    </Grid>
+  </Border>
+</Window>
