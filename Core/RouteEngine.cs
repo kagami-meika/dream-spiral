@@ -1423,7 +1423,7 @@ public sealed class RouteEngine
         CancellationToken ct = default,
         Action<AutoPlanRecord>? onPlanFound = null,
         string? quotaSpec = null,
-        (uint[] Ws, ushort[] VvAll, List<HitPoint> ScanFull)? precomputed = null)
+        (uint[] Ws, ushort[] VvAll, List<CandidatePoint> ScanFull)? precomputed = null)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var quotaItems = ParseQuotaItems(quotaSpec);
