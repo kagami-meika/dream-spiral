@@ -101,29 +101,83 @@ public partial class MiniTrackerWindow : Window
             TxtNextHint.Visibility = Visibility.Collapsed;
         }
 
-        if (hud.NextDrop != null)
+        if (hud.NextDrops.Count > 0)
         {
-            var d = hud.NextDrop;
-            var (rFg, rBg, rBd) = d.RarityKey switch
+            var first = hud.NextDrops[0];
+            TxtDropHeader.Text = hud.NextDrops.Count > 1 ? $"下个掉落 · 同场 ×{hud.NextDrops.Count}" : "下个掉落";
+            TxtDropTiming.Text = first.Timing;
+            TxtDropTiming.SetResourceReference(TextBlock.ForegroundProperty, first.IsImminent ? "WarningText" : "TextSecondary");
+            BoxNextDrop.SetResourceReference(Border.BorderBrushProperty, first.IsImminent ? "WarningBorder" : "BorderDefault");
+
+            PanelNextDrops.Children.Clear();
+            for (int i = 0; i < hud.NextDrops.Count; i++)
             {
-                "SSR专属" => ("RarityExclText", "RarityExclBg", "RarityExclBorder"),
-                "SSR通用" => ("RaritySsrText", "RaritySsrBg", "RaritySsrBorder"),
-                "SR" => ("RaritySrText", "RaritySrBg", "RaritySrBorder"),
-                _ => ("RarityRText", "RarityRBg", "RarityRBorder"),
-            };
-            TxtDropRarity.Text = d.RarityKey;
-            TxtDropRarity.SetResourceReference(TextBlock.ForegroundProperty, rFg);
-            BadgeDropRarity.SetResourceReference(Border.BackgroundProperty, rBg);
-            BadgeDropRarity.SetResourceReference(Border.BorderBrushProperty, rBd);
-            TxtDropSlot.Text = d.SlotLabel;
-            TxtDropName.Text = d.Name;
-            TxtDropTiming.Text = d.Timing;
-            TxtDropTiming.SetResourceReference(TextBlock.ForegroundProperty, d.IsImminent ? "WarningText" : "TextSecondary");
-            BoxNextDrop.SetResourceReference(Border.BorderBrushProperty, d.IsImminent ? "WarningBorder" : "BorderDefault");
+                var d = hud.NextDrops[i];
+                var (rFg, rBg, rBd) = d.RarityKey switch
+                {
+                    "SSR专属" => ("RarityExclText", "RarityExclBg", "RarityExclBorder"),
+                    "SSR通用" => ("RaritySsrText", "RaritySsrBg", "RaritySsrBorder"),
+                    "SR" => ("RaritySrText", "RaritySrBg", "RaritySrBorder"),
+                    _ => ("RarityRText", "RarityRBg", "RarityRBorder"),
+                };
+
+                var row = new Grid { Margin = new Thickness(0, i == 0 ? 0 : 4, 0, 0) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var rarityTxt = new TextBlock { Text = d.RarityKey, FontSize = 10, FontWeight = FontWeights.SemiBold };
+                rarityTxt.SetResourceReference(TextBlock.ForegroundProperty, rFg);
+                var rarityBadge = new Border
+                {
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(0),
+                    Padding = new Thickness(5, 1, 5, 1),
+                    Margin = new Thickness(0, 0, 6, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = rarityTxt,
+                };
+                rarityBadge.SetResourceReference(Border.BackgroundProperty, rBg);
+                rarityBadge.SetResourceReference(Border.BorderBrushProperty, rBd);
+                Grid.SetColumn(rarityBadge, 0);
+                row.Children.Add(rarityBadge);
+
+                var nameTxt = new TextBlock
+                {
+                    Text = d.Name,
+                    FontSize = 12,
+                    FontWeight = FontWeights.SemiBold,
+                    TextWrapping = TextWrapping.Wrap,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 6, 0),
+                };
+                nameTxt.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimary");
+                Grid.SetColumn(nameTxt, 1);
+                row.Children.Add(nameTxt);
+
+                var slotTxt = new TextBlock { Text = d.SlotLabel, FontSize = 10, FontWeight = FontWeights.SemiBold };
+                slotTxt.SetResourceReference(TextBlock.ForegroundProperty, "AccentHover");
+                var slotBadge = new Border
+                {
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(0),
+                    Padding = new Thickness(5, 1, 5, 1),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = slotTxt,
+                };
+                slotBadge.SetResourceReference(Border.BackgroundProperty, "AccentSoft");
+                slotBadge.SetResourceReference(Border.BorderBrushProperty, "AccentSoftBorder");
+                Grid.SetColumn(slotBadge, 2);
+                row.Children.Add(slotBadge);
+
+                PanelNextDrops.Children.Add(row);
+            }
+
             BoxNextDrop.Visibility = Visibility.Visible;
         }
         else
         {
+            PanelNextDrops.Children.Clear();
             BoxNextDrop.Visibility = Visibility.Collapsed;
         }
 

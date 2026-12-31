@@ -37,7 +37,8 @@ public sealed class LiveHudState
     public string RemainingHeadline { get; init; } = "请在主窗口演算并选中一条方案";
     public string CurrentFloorAction { get; init; } = "";
     public string NextFloorHint { get; init; } = "";
-    public NextDropInfo? NextDrop { get; init; }
+    public IReadOnlyList<NextDropInfo> NextDrops { get; init; } = [];
+    public NextDropInfo? NextDrop => NextDrops.Count > 0 ? NextDrops[0] : null;
     public BossTip? BossAdvice { get; init; }
     public LiveNotice? Alert { get; init; }
     public bool IsDrifted { get; init; }
@@ -430,6 +431,9 @@ public sealed class BossEnergyAdvisor
 
 public sealed class LiveTrackerSession
 {
+    private sealed record PlanProgress(int RoundIndex, int BaseFights, int OriginFloor);
+    private readonly Dictionary<string, PlanProgress> _planProgress = new(StringComparer.Ordinal);
+
     public AutoPlanRecord? Plan { get; private set; }
     public int RoundIndex { get; private set; }
     public int RoundBaseFights { get; private set; }
@@ -437,20 +441,53 @@ public sealed class LiveTrackerSession
     public LiveSnapshot? LastSnapshot { get; private set; }
     public BossEnergyAdvisor Advisor { get; } = new();
 
+    private static string PlanKey(AutoPlanRecord plan) =>
+        string.Join(";", plan.Segs.Select(s => $"{s.M}:{s.P}:{s.Q}"));
+
+    private void SaveCurrentProgress()
+    {
+        if (Plan != null && Plan.Segs.Count > 0)
+            _planProgress[PlanKey(Plan)] = new PlanProgress(RoundIndex, RoundBaseFights, RoundOriginFloor);
+    }
+
     public void AttachPlan(AutoPlanRecord? plan, LiveSnapshot? planAnchor, bool planStartedInMaze, int turns = 1)
     {
-        Plan = plan;
-        RoundIndex = 0;
-        if (planStartedInMaze && planAnchor is { Anchor.InMaze: true })
+        if (plan == null)
         {
-            RoundBaseFights = BossEnergyAdvisor.Fights(planAnchor.Anchor, planAnchor.Wins);
-            RoundOriginFloor = planAnchor.Anchor.FieldNum;
+            _planProgress.Clear();
+            Plan = null;
+            RoundIndex = 0;
+            RoundBaseFights = 0;
+            RoundOriginFloor = 0;
+            Advisor.Reset();
+            return;
+        }
+
+        SaveCurrentProgress();
+        Plan = plan;
+
+        if (_planProgress.TryGetValue(PlanKey(plan), out var saved))
+        {
+            RoundIndex = Math.Clamp(saved.RoundIndex, 0, plan.Segs.Count);
+            RoundBaseFights = saved.BaseFights;
+            RoundOriginFloor = saved.OriginFloor;
         }
         else
         {
-            RoundBaseFights = 0;
-            RoundOriginFloor = 0;
+            RoundIndex = 0;
+            if (planStartedInMaze && planAnchor is { Anchor.InMaze: true })
+            {
+                RoundBaseFights = BossEnergyAdvisor.Fights(planAnchor.Anchor, planAnchor.Wins);
+                RoundOriginFloor = planAnchor.Anchor.FieldNum;
+            }
+            else
+            {
+                RoundBaseFights = 0;
+                RoundOriginFloor = 0;
+            }
+            SaveCurrentProgress();
         }
+
         Advisor.Reset();
         if (LastSnapshot != null) Advisor.ObserveRest(LastSnapshot, turns);
         else if (planAnchor != null) Advisor.ObserveRest(planAnchor, turns);
@@ -465,6 +502,7 @@ public sealed class LiveTrackerSession
             RoundIndex = next;
             RoundBaseFights = 0;
             RoundOriginFloor = 0;
+            SaveCurrentProgress();
             Advisor.Reset();
             if (current != null) Advisor.ObserveRest(current, 1);
         }
@@ -501,6 +539,7 @@ public sealed class LiveTrackerSession
                 RoundIndex++;
             RoundBaseFights = 0;
             RoundOriginFloor = 0;
+            SaveCurrentProgress();
             Advisor.Reset();
         }
         LastSnapshot = fresh;
@@ -687,7 +726,7 @@ public sealed class LiveTrackerSession
         }
 
         bool curBossDone = a.InMaze && seg.Q >= 0 && (a.FieldNum > 55 || (a.FieldNum == 55 && snap.Wins > 0));
-        NextDropInfo? nextDrop = FindNextDrop(Plan, RoundIndex + 1, a.InMaze, deltaFights, seg.P, curBossDone, engine, lang, showLowRarity);
+        var nextDrops = FindNextDrops(Plan, RoundIndex + 1, a.InMaze, deltaFights, seg.P, curBossDone, engine, lang, showLowRarity);
 
         string? drift = DetectDrift(RoundBaseFights, RoundOriginFloor, snap, meta, seg);
         BossTip? bossTip = seg.Q >= 0 ? Advisor.EvaluateBossTip(snap, Math.Max(0, seg.Q), turns) : null;
@@ -714,14 +753,14 @@ public sealed class LiveTrackerSession
             RemainingHeadline = remainingHeadline,
             CurrentFloorAction = curAction,
             NextFloorHint = nextHint,
-            NextDrop = nextDrop,
+            NextDrops = nextDrops,
             BossAdvice = bossTip,
             Alert = alert,
             IsDrifted = drift != null,
         };
     }
 
-    private static NextDropInfo? FindNextDrop(
+    private static List<NextDropInfo> FindNextDrops(
         AutoPlanRecord plan,
         int currentRound1,
         bool inMaze,
@@ -740,8 +779,7 @@ public sealed class LiveTrackerSession
         };
 
         RawHit? best = null;
-        string bestRk = "";
-        string bestNm = "";
+        var batch = new List<(RawHit Hit, string Rk, string Nm)>();
 
         foreach (var h in plan.Hits)
         {
@@ -762,15 +800,28 @@ public sealed class LiveTrackerSession
                 }
             }
 
-            if (best == null || CompareHit(h, best) < 0)
+            if (best == null)
             {
                 best = h;
-                bestRk = rk;
-                bestNm = nm;
+                batch.Add((h, rk, nm));
+            }
+            else
+            {
+                int cmp = CompareBattle(h, best);
+                if (cmp < 0)
+                {
+                    best = h;
+                    batch.Clear();
+                    batch.Add((h, rk, nm));
+                }
+                else if (cmp == 0)
+                {
+                    batch.Add((h, rk, nm));
+                }
             }
         }
 
-        if (best == null) return null;
+        if (best == null || batch.Count == 0) return [];
 
         int phase = PhaseRank(best.Tag);
         string baseTiming = phase switch
@@ -805,18 +856,21 @@ public sealed class LiveTrackerSession
             }
         }
 
-        return new NextDropInfo(bestRk, bestNm, $"编队第 {best.Pos + 1} 位", baseTiming + suffix, imminent);
+        string fullTiming = baseTiming + suffix;
+        batch.Sort((a, b) => a.Hit.Pos.CompareTo(b.Hit.Pos));
+        return batch
+            .Select(x => new NextDropInfo(x.Rk, x.Nm, $"编队第 {x.Hit.Pos + 1} 位", fullTiming, imminent))
+            .ToList();
     }
 
-    private static int CompareHit(RawHit a, RawHit b)
+    private static int CompareBattle(RawHit a, RawHit b)
     {
         int c = a.SegIdx.CompareTo(b.SegIdx);
         if (c != 0) return c;
         static int Ph(string tag) => tag is "b" or "B" or "BOSS" ? 1 : (tag is "q" or "N后" ? 2 : 0);
         c = Ph(a.Tag).CompareTo(Ph(b.Tag));
         if (c != 0) return c;
-        c = a.Battle.CompareTo(b.Battle);
-        return c != 0 ? c : a.Pos.CompareTo(b.Pos);
+        return a.Battle.CompareTo(b.Battle);
     }
 
     private static string DescribeFloor(

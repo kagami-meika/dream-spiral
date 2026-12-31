@@ -105,7 +105,7 @@
           </StackPanel>
         </Border>
 
-        <!-- Next Target Drop Card -->
+        <!-- Next Target Drop Card (supports simultaneous drops in same battle) -->
         <Border x:Name="BoxNextDrop" Visibility="Collapsed"
                 Background="{DynamicResource BgSubtle}" BorderBrush="{DynamicResource BorderDefault}"
                 BorderThickness="1" CornerRadius="0" Padding="8,6" Margin="0,6,0,0">
@@ -113,24 +113,14 @@
             <Grid>
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
               </Grid.ColumnDefinitions>
-              <TextBlock Grid.Column="0" Text="下个掉落" FontSize="10.5" Foreground="{DynamicResource TextMuted}"
-                         VerticalAlignment="Center" Margin="0,0,6,0"/>
-              <Border Grid.Column="1" x:Name="BadgeDropRarity" BorderThickness="1" CornerRadius="0" Padding="5,1" Margin="0,0,6,0" VerticalAlignment="Center">
-                <TextBlock x:Name="TxtDropRarity" FontSize="10" FontWeight="SemiBold"/>
-              </Border>
-              <Border Grid.Column="3" Background="{DynamicResource AccentSoft}" BorderBrush="{DynamicResource AccentSoftBorder}"
-                      BorderThickness="1" CornerRadius="0" Padding="5,1" VerticalAlignment="Center">
-                <TextBlock x:Name="TxtDropSlot" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource AccentHover}"/>
-              </Border>
+              <TextBlock Grid.Column="0" x:Name="TxtDropHeader" Text="下个掉落" FontSize="10.5" FontWeight="SemiBold"
+                         Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+              <TextBlock Grid.Column="1" x:Name="TxtDropTiming" FontSize="10.5" Foreground="{DynamicResource TextSecondary}"
+                         HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
             </Grid>
-            <TextBlock x:Name="TxtDropName" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"
-                       TextWrapping="Wrap" Margin="0,4,0,0"/>
-            <TextBlock x:Name="TxtDropTiming" FontSize="10.5" Foreground="{DynamicResource TextSecondary}"
-                       TextWrapping="Wrap" Margin="0,2,0,0"/>
+            <StackPanel x:Name="PanelNextDrops" Margin="0,4,0,0"/>
           </StackPanel>
         </Border>
 

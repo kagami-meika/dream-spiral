@@ -5,19 +5,23 @@
     <UseWPF>true</UseWPF>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AssemblyName>梦幻螺旋路线搜索器 v0.3.3</AssemblyName>
+    <AssemblyName>DreamSpiralRouteSearcher</AssemblyName>
     <RootNamespace>DreamSpiral</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>0.3.3</Version>
+    <Version>0.3.4</Version>
+    <AssemblyTitle>梦幻螺旋路线搜索器</AssemblyTitle>
     <Product>梦幻螺旋 · 路线搜索器</Product>
-    <Description>梦幻螺旋路线搜索器 v0.3.3 — 实时追踪、置顶迷你窗与能量/HP 余量提示</Description>
+    <Authors>kagami-meika</Authors>
+    <Company>DreamSpiral Open Source</Company>
+    <Copyright>GPL-3.0</Copyright>
+    <Description>梦幻螺旋路线搜索器 v0.3.4 — 同场多掉落显示、默认实时追踪与迷你窗</Description>
     <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <Optimize>true</Optimize>
-    <PublishSingleFile>true</PublishSingleFile>
-    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
-    <EnableCompressionInSingleFile Condition="'$(SelfContained)' == 'true'">true</EnableCompressionInSingleFile>
+    <PublishSingleFile Condition="'$(PublishSingleFile)' == ''">false</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>false</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
   </PropertyGroup>

@@ -105,6 +105,9 @@ public partial class MainWindow : Window
             SetArStatus($"数据加载警告：{string.Join("; ", _data.Warnings)}", "warn");
         else
             _ = CalibrateAsync(silentIfMissing: true);
+
+        BtnWatch.IsChecked = true;
+        BtnMiniWindow.IsChecked = true;
     }
 
     private void RenderArEmptyGuide()
