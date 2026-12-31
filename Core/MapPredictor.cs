@@ -372,15 +372,16 @@ public sealed class MapPredictor
             if (r.Type == "FORK" || r.MapsByCand != null)
             {
                 isFork = true;
-                cands = [];
-                foreach (var kv in r.MapsByCand!)
+                cands = new List<FloorCandidate>(r.Candidates.Count);
+                foreach (string t in r.Candidates)
                 {
+                    string mp = r.MapsByCand != null && r.MapsByCand.TryGetValue(t, out var mapped) ? mapped : r.MapSingle;
                     cands.Add(new FloorCandidate
                     {
-                        Type = kv.Key,
-                        Map = kv.Value,
+                        Type = t,
+                        Map = mp,
                         V = r.MapV,
-                        L = _data.WalkL(kv.Value),
+                        L = _data.WalkL(mp),
                     });
                 }
                 si = (r.SelIdx >= 0 && r.SelIdx < cands.Count) ? r.SelIdx : 0;
@@ -420,7 +421,7 @@ public sealed class MapPredictor
 
         if (kind == "exit_only")
         {
-            const int hardCap = 54;
+            int hardCap = curFloor <= 0 ? 54 : (((curFloor - 1) / 5) + 1) * 5 - 1;
             int? exitFloor = null;
             if (curFloor <= 0)
             {
@@ -578,22 +579,6 @@ public sealed class MapPredictor
                 int before = idx;
                 var r = PredictFloor(s, idx, bossFloor, ForkRateDefault, bossFloor - 1, forkPolicy, null, includeDetail);
                 Emit(bossFloor, before, r);
-            }
-            else
-            {
-                double bl = _data.WalkL("JEE02_Boss_001");
-                floors.Add(new FloorInfo
-                {
-                    Floor = bossFloor,
-                    Type = "Boss",
-                    Map = "JEE02_Boss_001",
-                    IsFork = false,
-                    Candidates = [new FloorCandidate { Type = "Boss", Map = "JEE02_Boss_001", V = null, L = bl }],
-                    L = bl,
-                    NGates = _data.WalkGates("JEE02_Boss_001"),
-                    Consumed = 0,
-                    Detail = includeDetail ? ["迷宫内当前层=Boss 层(已进入, 不重抽)"] : EmptyDetail,
-                });
             }
 
             int? exitFloor = bossFloor;

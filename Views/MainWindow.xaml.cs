@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -58,9 +59,13 @@ public partial class MainWindow : Window
     private AutoRouteResult? _arResult;
     private WordQueryResult? _wqResult;
     private AutoPlanRecord? _selectedArPlan;
+    private string _arSort1Prop = "Cost";
+    private ListSortDirection _arSort1Dir = ListSortDirection.Ascending;
+    private string _arSort2Prop = "Fields";
+    private ListSortDirection _arSort2Dir = ListSortDirection.Ascending;
 
     private List<WqAbilityRow> _wqRows = [];
-    private readonly HashSet<string> _wqSelectedNames = new(StringComparer.Ordinal);
+    private readonly HashSet<int> _wqSelectedIds = [];
 
     private CancellationTokenSource? _activeCts;
     private bool _isBusy;
@@ -299,7 +304,8 @@ public partial class MainWindow : Window
             _pendingSnap = null;
             _watchTimer.Start();
             _miniWindow?.SetSyncStatus("追踪中", "ok");
-            _ = PollLiveOnceAsync(forceRead: _lastLiveSnapshot == null);
+            if (!_isBusy)
+                _ = PollLiveOnceAsync(forceRead: _lastLiveSnapshot == null);
         }
         else
         {
@@ -335,7 +341,7 @@ public partial class MainWindow : Window
         _miniWindow.TurnsChanged += t => SetClearTurns(t);
         _miniWindow.StepRoundRequested += delta =>
         {
-            _tracker.StepRound(delta, _lastLiveSnapshot);
+            _tracker.StepRound(delta, _lastLiveSnapshot, _clearTurns);
             RefreshLiveHud();
         };
         _miniWindow.IsVisibleChanged += OnMiniWindowVisibilityChanged;
@@ -609,10 +615,9 @@ public partial class MainWindow : Window
         {
             var (info18, info14, full, liveSnap, wsPath, mazePath, hpPath) = await Task.Run(() =>
             {
-                var i18 = SeedReader.ReadStream(18, sp);
-                var i14 = SeedReader.ReadStream(14, sp);
+                var (i18, i14) = SeedReader.ReadStreams(sp);
                 FullAnchor? fa = i18 != null ? _mp.ReadFullAnchor(i18.Path) : null;
-                if (i18 != null) SeedReader.SaveSeedLog(i18, i14, "v0.3.3");
+                if (i18 != null) SeedReader.SaveSeedLog(i18, i14, "v0.3.5");
                 string? wp = fa != null ? LiveSaveReader.ResolveSiblingPath(i18!.Path, fa.WsFile) : null;
                 string? mp = fa != null ? LiveSaveReader.ResolveSiblingPath(i18!.Path, fa.MazeFile) : null;
                 string? hp = i18 != null ? LiveSaveReader.ResolveHpPath(i18.Path) : null;
@@ -713,11 +718,24 @@ public partial class MainWindow : Window
         RefreshLiveHud();
     }
 
+    private static bool TrySetClipboard(string text)
+    {
+        try
+        {
+            Clipboard.SetText(text);
+            return true;
+        }
+        catch (ExternalException)
+        {
+            return false;
+        }
+    }
+
     private void OnCopyAnchorState(object sender, RoutedEventArgs e)
     {
         string txt = $"s18=({TxtS18X.Text},{TxtS18Y.Text},{TxtS18Z.Text},{TxtS18W.Text}) idx={TxtS18Idx.Text} | s14=({TxtS14X.Text},{TxtS14Y.Text},{TxtS14Z.Text},{TxtS14W.Text}) idx={TxtS14Idx.Text}";
-        Clipboard.SetText(txt);
-        SetArStatus("已复制校准状态", "ok");
+        bool copied = TrySetClipboard(txt);
+        SetArStatus(copied ? "已复制校准状态" : "剪贴板正被占用，请重试", copied ? "ok" : "warn");
     }
 
     private (RngState State, int Idx)? TryReadS18FromUi()
@@ -856,8 +874,10 @@ public partial class MainWindow : Window
 
         _arPlanAnchorSnapshot = _lastLiveSnapshot;
         _arPlanStartedInMaze = inMaze;
+        _arResult = null;
         _arPlanRows.Clear();
         DgArPlans.ItemsSource = _arPlanRows;
+        ApplyArPlanSort();
         _selectedArPlan = null;
         _tracker.AttachPlan(null, null, false, _clearTurns);
         RefreshLiveHud();
@@ -866,6 +886,7 @@ public partial class MainWindow : Window
         PanelArDrops.Children.Clear();
         TxtArPlansTitle.Text = "候选方案（0）";
 
+        var activeFilterItems = GetActiveFilterItems();
         var pending = new ConcurrentQueue<AutoPlanRecord>();
         void DrainPending()
         {
@@ -873,12 +894,7 @@ public partial class MainWindow : Window
             int minChanged = int.MaxValue;
             while (pending.TryDequeue(out var pl))
             {
-                int targets = 0;
-                foreach (var h in pl.Hits)
-                {
-                    var (_, _, _, rk) = _engine.Resolve(h.Gv, h.Fv, _lang);
-                    if (rk == "SSR通用" || rk == "SSR专属") targets++;
-                }
+                int targets = CountPlanTargets(pl, activeFilterItems);
                 var row = new ArPlanRow
                 {
                     RouteSummary = FormatSegsSummary(pl.Segs),
@@ -928,17 +944,19 @@ public partial class MainWindow : Window
         SetBusy(true);
         SetArStatus("正在演算最优路线…", "busy");
         BtnArExport.IsEnabled = false;
+        bool allowFinallyDrain = true;
         try
         {
             var res = await Task.Run(() => useMap
                 ? _engine.AutoRoutePlan(ctx, _data.Model, targetN, fw, budget, 20, mset, nodeBudget, 0, fm, fl, prog, ct, pl => pending.Enqueue(pl), preNodeBudget, quota)
-                : _engine.AutoPlan(ui18.Value.State, ui18.Value.Idx, targetN, 14, 20, mset, budget, nodeBudget, 0, fw, prog, ct, pl => pending.Enqueue(pl), quota), ct);
+                : _engine.AutoPlan(ui18.Value.State, ui18.Value.Idx, targetN, 14, 20, mset, budget, nodeBudget, 0, fw, prog, ct, pl => pending.Enqueue(pl), quota));
             streamTimer.Stop();
-            DrainPending();
             _arResult = res;
 
             if (!res.Ok)
             {
+                allowFinallyDrain = false;
+                while (pending.TryDequeue(out _)) { }
                 if (res.Cancelled)
                 {
                     SetArStatus("已取消演算", "warn");
@@ -956,6 +974,7 @@ public partial class MainWindow : Window
                 return;
             }
 
+            DrainPending();
             BtnArExport.IsEnabled = true;
             if (res.Cancelled)
             {
@@ -972,10 +991,11 @@ public partial class MainWindow : Window
         finally
         {
             streamTimer.Stop();
-            DrainPending();
+            if (allowFinallyDrain) DrainPending();
             _activeCts?.Dispose();
             _activeCts = null;
             SetBusy(false);
+            MemoryTrimmer.TrimBackground();
         }
     }
 
@@ -995,17 +1015,40 @@ public partial class MainWindow : Window
         return lo;
     }
 
+    private List<FilterItem> GetActiveFilterItems()
+    {
+        var quotaItems = RouteEngine.ParseQuotaItems(TxtArQuota.Text.Trim());
+        if (quotaItems.Count > 0)
+            return quotaItems.Select(x => x.Item).ToList();
+        return RouteEngine.ParseFilterItems(TxtArFilter.Text.Trim());
+    }
+
+    private int CountPlanTargets(AutoPlanRecord pl, List<FilterItem> filterItems)
+    {
+        int targets = 0;
+        foreach (var h in pl.Hits)
+        {
+            if (filterItems.Count > 0)
+            {
+                if (_engine.DropFilterOk(h, filterItems)) targets++;
+            }
+            else
+            {
+                var (_, _, _, rk) = _engine.Resolve(h.Gv, h.Fv, _lang);
+                if (rk == "SSR通用" || rk == "SSR专属") targets++;
+            }
+        }
+        return targets;
+    }
+
     private void PopulateArPlans(AutoRouteResult res)
     {
         _arPlanRows.Clear();
+        var activeFilterItems = GetActiveFilterItems();
         for (int i = 0; i < res.Plans.Count; i++)
         {
             var pl = res.Plans[i];
-            int targets = pl.Hits.Count(h =>
-            {
-                var (_, _, _, rk) = _engine.Resolve(h.Gv, h.Fv, _lang);
-                return rk == "SSR通用" || rk == "SSR专属";
-            });
+            int targets = CountPlanTargets(pl, activeFilterItems);
             _arPlanRows.Add(new ArPlanRow
             {
                 Index = i + 1,
@@ -1019,7 +1062,67 @@ public partial class MainWindow : Window
         }
         TxtArPlansTitle.Text = $"候选方案（{_arPlanRows.Count}）";
         DgArPlans.ItemsSource = _arPlanRows;
+        ApplyArPlanSort();
         if (_arPlanRows.Count > 0) DgArPlans.SelectedIndex = 0;
+    }
+
+    private void OnArPlansSorting(object sender, DataGridSortingEventArgs e)
+    {
+        e.Handled = true;
+        string prop = e.Column.SortMemberPath;
+        if (string.IsNullOrWhiteSpace(prop)) return;
+
+        bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift;
+        if (shift)
+        {
+            if (prop == _arSort1Prop)
+                _arSort1Dir = FlipDir(_arSort1Dir);
+            else if (prop == _arSort2Prop)
+                _arSort2Dir = FlipDir(_arSort2Dir);
+            else
+            {
+                _arSort2Prop = prop;
+                _arSort2Dir = ListSortDirection.Ascending;
+            }
+        }
+        else
+        {
+            if (prop == _arSort1Prop)
+                _arSort1Dir = FlipDir(_arSort1Dir);
+            else
+            {
+                _arSort2Prop = _arSort1Prop;
+                _arSort2Dir = _arSort1Dir;
+                _arSort1Prop = prop;
+                _arSort1Dir = ListSortDirection.Ascending;
+            }
+        }
+
+        ApplyArPlanSort();
+    }
+
+    private static ListSortDirection FlipDir(ListSortDirection d) =>
+        d == ListSortDirection.Ascending ? ListSortDirection.Descending : ListSortDirection.Ascending;
+
+    private void ApplyArPlanSort()
+    {
+        var view = CollectionViewSource.GetDefaultView(_arPlanRows);
+        if (view == null) return;
+        using (view.DeferRefresh())
+        {
+            view.SortDescriptions.Clear();
+            view.SortDescriptions.Add(new SortDescription(_arSort1Prop, _arSort1Dir));
+            if (!string.IsNullOrEmpty(_arSort2Prop) && _arSort2Prop != _arSort1Prop)
+                view.SortDescriptions.Add(new SortDescription(_arSort2Prop, _arSort2Dir));
+            if (_arSort1Prop != "Index" && _arSort2Prop != "Index")
+                view.SortDescriptions.Add(new SortDescription("Index", ListSortDirection.Ascending));
+        }
+        foreach (var col in DgArPlans.Columns)
+        {
+            if (col.SortMemberPath == _arSort1Prop) col.SortDirection = _arSort1Dir;
+            else if (col.SortMemberPath == _arSort2Prop) col.SortDirection = _arSort2Dir;
+            else col.SortDirection = null;
+        }
     }
 
     private static string FormatSegsSummary(List<SegSpec> segs) =>
@@ -1049,7 +1152,7 @@ public partial class MainWindow : Window
         PanelArDrops.Children.Clear();
         if (_selectedArPlan == null) return;
         var pl = _selectedArPlan;
-        var fwItems = RouteEngine.ParseFilterItems(TxtArFilter.Text.Trim());
+        var fwItems = GetActiveFilterItems();
         bool showLow = ChkArShowLowRarity.IsChecked == true;
 
         int highCount = 0;
@@ -1245,19 +1348,21 @@ public partial class MainWindow : Window
         if (_selectedArPlan == null) return;
         var sb = new StringBuilder();
         var pl = _selectedArPlan;
+        var fwItems = GetActiveFilterItems();
         sb.AppendLine($"方案：消耗 {pl.Cost} 生命石 / 共 {pl.Fields} 场");
         sb.AppendLine($"路线：{FormatSegsSummary(pl.Segs)}");
         foreach (var h in pl.Hits)
         {
             var (_, nm, _, rk) = _engine.Resolve(h.Gv, h.Fv, _lang);
-            if (rk != "SSR通用" && rk != "SSR专属" && ChkArShowLowRarity.IsChecked != true) continue;
-            string loc = h.Tag == "b"
+            bool isFw = fwItems.Count > 0 && _engine.DropFilterOk(h, fwItems);
+            if (rk != "SSR通用" && rk != "SSR专属" && !isFw && ChkArShowLowRarity.IsChecked != true) continue;
+            string loc = h.Tag is "b" or "B" or "BOSS"
                 ? $"第{h.SegIdx}轮·BOSS·编队第{h.Pos + 1}位"
-                : (h.Tag == "q" ? $"第{h.SegIdx}轮·BOSS后第{h.Battle}场·编队第{h.Pos + 1}位" : $"第{h.SegIdx}轮·小怪第{h.Battle}场·编队第{h.Pos + 1}位");
+                : (h.Tag is "q" or "N后" ? $"第{h.SegIdx}轮·BOSS后第{h.Battle}场·编队第{h.Pos + 1}位" : $"第{h.SegIdx}轮·小怪第{h.Battle}场·编队第{h.Pos + 1}位");
             sb.AppendLine($"  {loc} → {nm}[{rk}]");
         }
-        Clipboard.SetText(sb.ToString());
-        SetArStatus("已复制路线到剪贴板", "ok");
+        bool copied = TrySetClipboard(sb.ToString());
+        SetArStatus(copied ? "已复制路线到剪贴板" : "剪贴板正被占用，请重试", copied ? "ok" : "warn");
     }
 
     private void OnArExportClick(object sender, RoutedEventArgs e)
@@ -1301,7 +1406,7 @@ public partial class MainWindow : Window
                     RankDisplay = "专属",
                     Effect = "合并所有角色专属潜在特性（按编队对应站位掉落）",
                     SearchKey = exclSearch,
-                    IsSelected = _wqSelectedNames.Contains("专属"),
+                    IsSelected = _wqSelectedIds.Contains(-1),
                 };
                 exclRow.PropertyChanged += OnWqRowPropertyChanged;
                 rows.Add(exclRow);
@@ -1328,7 +1433,7 @@ public partial class MainWindow : Window
                 RankDisplay = ab.RankDisplay,
                 Effect = eff,
                 SearchKey = sk,
-                IsSelected = _wqSelectedNames.Contains(disp),
+                IsSelected = _wqSelectedIds.Contains(ab.Id),
             };
             row.PropertyChanged += OnWqRowPropertyChanged;
             rows.Add(row);
@@ -1342,9 +1447,25 @@ public partial class MainWindow : Window
     private void OnWqRowPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName != nameof(WqAbilityRow.IsSelected) || sender is not WqAbilityRow row) return;
-        if (row.IsSelected) _wqSelectedNames.Add(row.DisplayName);
-        else _wqSelectedNames.Remove(row.DisplayName);
+        if (row.IsSelected) _wqSelectedIds.Add(row.Id);
+        else _wqSelectedIds.Remove(row.Id);
         UpdateWqCount();
+    }
+
+    private List<string> ResolveSelectedWqWords()
+    {
+        var list = new List<string>(_wqSelectedIds.Count);
+        if (_wqSelectedIds.Contains(-1)) list.Add("专属");
+        foreach (int id in _wqSelectedIds)
+        {
+            if (id < 0) continue;
+            if (_data.Abilities.TryGetValue(id, out var ab))
+            {
+                string disp = _lang == "cn" && !string.IsNullOrEmpty(ab.NameCn) ? ab.NameCn : ab.NameJa;
+                if (!string.IsNullOrEmpty(disp)) list.Add(disp);
+            }
+        }
+        return list;
     }
 
     private void OnWqAbilityRowClick(object sender, MouseButtonEventArgs e)
@@ -1370,7 +1491,7 @@ public partial class MainWindow : Window
         return null;
     }
 
-    private void UpdateWqCount() => TxtWqSelCount.Text = $"已选 {_wqSelectedNames.Count} 个";
+    private void UpdateWqCount() => TxtWqSelCount.Text = $"已选 {_wqSelectedIds.Count} 个";
 
     private void OnWqSelAllClick(object sender, RoutedEventArgs e)
     {
@@ -1380,7 +1501,7 @@ public partial class MainWindow : Window
 
     private void OnWqSelNoneClick(object sender, RoutedEventArgs e)
     {
-        _wqSelectedNames.Clear();
+        _wqSelectedIds.Clear();
         foreach (var r in _wqRows) r.IsSelected = false;
         UpdateWqCount();
     }
@@ -1398,7 +1519,7 @@ public partial class MainWindow : Window
         if (_isBusy) return;
         var ui18 = TryReadS18FromUi();
         if (ui18 == null) { SetWqStatus("请先点击右上角「读档」", "err"); return; }
-        var words = _wqSelectedNames.ToList();
+        var words = ResolveSelectedWqWords();
         if (words.Count == 0) { SetWqStatus("请先单击左侧词条勾选要查询的项", "warn"); return; }
         if (!int.TryParse(TxtWqCount.Text.Trim(), out int cnt) || cnt < 1) cnt = 1;
 
@@ -1408,7 +1529,7 @@ public partial class MainWindow : Window
         SetWqStatus($"查询中（{words.Count} 个词条 × 后 {cnt} 次）…", "busy");
         try
         {
-            var res = await Task.Run(() => _engine.WordQuery(ui18.Value.State, ui18.Value.Idx, words, 20000, cnt, ct), ct);
+            var res = await Task.Run(() => _engine.WordQuery(ui18.Value.State, ui18.Value.Idx, words, 20000, cnt, ct));
             _wqResult = res;
             if (res.Cancelled) { SetWqStatus("已取消查询", "warn"); return; }
             if (!res.Ok) { SetWqStatus($"查询失败：{res.Msg}", "err"); return; }
@@ -1501,12 +1622,18 @@ public partial class MainWindow : Window
     private void OnWqSendToFilter(object sender, RoutedEventArgs e)
     {
         var sel = DgWqTimeline.SelectedItems.Cast<WqTimelineRow>().Select(s => s.AbilityName).Distinct().ToList();
-        if (sel.Count == 0 && _wqSelectedNames.Count > 0)
-            sel = _wqSelectedNames.ToList();
+        if (sel.Count == 0 && _wqSelectedIds.Count > 0)
+            sel = ResolveSelectedWqWords();
         if (sel.Count == 0) return;
         TxtArFilter.Text = string.Join(", ", sel);
         MainTabs.SelectedIndex = 0;
         SetArStatus($"已填入 {sel.Count} 个筛选词", "ok");
+    }
+
+    private static string CsvEscape(string? s)
+    {
+        if (string.IsNullOrEmpty(s)) return "";
+        return s.IndexOfAny([',', '"', '\r', '\n']) >= 0 ? $"\"{s.Replace("\"", "\"\"")}\"" : s;
     }
 
     private void OnWqExportClick(object sender, RoutedEventArgs e)
@@ -1518,7 +1645,7 @@ public partial class MainWindow : Window
             var sb = new StringBuilder();
             sb.AppendLine("序号,潜在特性,稀有度,距当前抽数,预计生命石,判定率");
             foreach (var r in rows)
-                sb.AppendLine($"{r.Order},{r.AbilityName},{r.RankDisplay},{r.DistDraws},{r.ApproxStamina},{r.RateHint}");
+                sb.AppendLine($"{r.Order},{CsvEscape(r.AbilityName)},{CsvEscape(r.RankDisplay)},{r.DistDraws},{r.ApproxStamina},{CsvEscape(r.RateHint)}");
             File.WriteAllText(dlg.FileName, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
             SetWqStatus($"已导出 {rows.Count} 条记录", "ok");
         }

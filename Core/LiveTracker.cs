@@ -493,7 +493,7 @@ public sealed class LiveTrackerSession
         else if (planAnchor != null) Advisor.ObserveRest(planAnchor, turns);
     }
 
-    public void StepRound(int delta, LiveSnapshot? current)
+    public void StepRound(int delta, LiveSnapshot? current, int turns = 1)
     {
         if (Plan == null || Plan.Segs.Count == 0) return;
         int next = Math.Clamp(RoundIndex + delta, 0, Plan.Segs.Count - 1);
@@ -504,7 +504,7 @@ public sealed class LiveTrackerSession
             RoundOriginFloor = 0;
             SaveCurrentProgress();
             Advisor.Reset();
-            if (current != null) Advisor.ObserveRest(current, 1);
+            if (current != null) Advisor.ObserveRest(current, turns);
         }
     }
 

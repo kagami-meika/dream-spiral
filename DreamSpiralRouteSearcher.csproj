@@ -9,16 +9,19 @@
     <RootNamespace>DreamSpiral</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>0.3.4</Version>
+    <Version>0.3.5</Version>
     <AssemblyTitle>梦幻螺旋路线搜索器</AssemblyTitle>
     <Product>梦幻螺旋 · 路线搜索器</Product>
     <Authors>kagami-meika</Authors>
     <Company>DreamSpiral Open Source</Company>
     <Copyright>GPL-3.0</Copyright>
-    <Description>梦幻螺旋路线搜索器 v0.3.4 — 同场多掉落显示、默认实时追踪与迷你窗</Description>
+    <Description>梦幻螺旋路线搜索器 v0.3.5 — 搜索内存大幅优化与多项算法/UI修复</Description>
     <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <Optimize>true</Optimize>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <RetainVMGarbageCollection>false</RetainVMGarbageCollection>
     <PublishSingleFile Condition="'$(PublishSingleFile)' == ''">false</PublishSingleFile>
     <IncludeNativeLibrariesForSelfExtract>false</IncludeNativeLibrariesForSelfExtract>
     <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>

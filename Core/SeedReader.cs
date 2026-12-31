@@ -152,13 +152,27 @@ public static class SeedReader
         if (p == null || !File.Exists(p)) return null;
 
         using var doc = DecryptFile(p);
-        var st = ExtractStream(doc.RootElement, lotteryType);
-        if (st == null) return null;
+        return BuildStreamInfo(doc.RootElement, lotteryType, p, File.GetLastWriteTime(p).ToString("yyyy-MM-dd HH:mm:ss"), ReadLots(doc.RootElement));
+    }
 
-        var el = st.Value;
+    public static (StreamInfo? Info18, StreamInfo? Info14) ReadStreams(string? path = null)
+    {
+        string? p = string.IsNullOrWhiteSpace(path) ? LocateSeedFile() : path;
+        if (p == null || !File.Exists(p)) return (null, null);
+
+        using var doc = DecryptFile(p);
         string mtime = File.GetLastWriteTime(p).ToString("yyyy-MM-dd HH:mm:ss");
+        var lots = ReadLots(doc.RootElement);
+        var i18 = BuildStreamInfo(doc.RootElement, 18, p, mtime, lots);
+        var i14 = BuildStreamInfo(doc.RootElement, 14, p, mtime, lots);
+        return (i18, i14);
+    }
+
+    private static Dictionary<int, int> ReadLots(JsonElement root)
+    {
         var lots = new Dictionary<int, int>();
-        foreach (var it in doc.RootElement.EnumerateArray())
+        if (root.ValueKind != JsonValueKind.Array) return lots;
+        foreach (var it in root.EnumerateArray())
         {
             if (it.TryGetProperty("_lotteryType", out var ltEl) && ltEl.ValueKind == JsonValueKind.Number &&
                 it.TryGetProperty("_index", out var ixEl) && ixEl.ValueKind == JsonValueKind.Number)
@@ -166,10 +180,17 @@ public static class SeedReader
                 lots[ltEl.GetInt32()] = ixEl.GetInt32();
             }
         }
+        return lots;
+    }
 
+    private static StreamInfo? BuildStreamInfo(JsonElement root, int lotteryType, string path, string mtime, Dictionary<int, int> lots)
+    {
+        var st = ExtractStream(root, lotteryType);
+        if (st == null) return null;
+        var el = st.Value;
         return new StreamInfo
         {
-            Path = p,
+            Path = path,
             Mtime = mtime,
             Seed = el.TryGetProperty("_seed", out var sd) && sd.ValueKind == JsonValueKind.Number ? sd.GetInt64() : null,
             Index = el.TryGetProperty("_index", out var ix) && ix.ValueKind == JsonValueKind.Number ? ix.GetInt32() : 0,

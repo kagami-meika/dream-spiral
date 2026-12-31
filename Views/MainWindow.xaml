@@ -397,7 +397,7 @@
                   <Border Grid.Row="0" Background="{DynamicResource BgSubtle}" BorderBrush="{DynamicResource BorderDefault}" BorderThickness="0,0,0,1" Padding="10,5">
                     <TextBlock x:Name="TxtArPlansTitle" Text="候选方案" Style="{StaticResource SectionTitle}" FontSize="11.5"/>
                   </Border>
-                  <DataGrid Grid.Row="1" x:Name="DgArPlans" SelectionChanged="OnArPlanSelected" BorderThickness="0">
+                  <DataGrid Grid.Row="1" x:Name="DgArPlans" SelectionChanged="OnArPlanSelected" Sorting="OnArPlansSorting" BorderThickness="0">
                     <DataGrid.Columns>
                       <DataGridTextColumn Header="方案" Binding="{Binding RankLabel}" SortMemberPath="Index" Width="62" MinWidth="54"/>
                       <DataGridTextColumn Header="路线摘要" Binding="{Binding RouteSummary}" CanUserSort="False" Width="*" MinWidth="100"/>

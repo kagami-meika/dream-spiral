@@ -359,17 +359,17 @@ public sealed class RouteEngine
         return mask;
     }
 
-    private (uint[] Ws, int[] Vv, List<CandidatePoint> Pts) PrecomputeStream(RngState s18, int idx0, int scan)
+    private (uint[] Ws, ushort[] Vv, List<CandidatePoint> Pts) PrecomputeStream(RngState s18, int idx0, int scan)
     {
         var ws = new uint[scan];
-        var vv = new int[scan];
+        var vv = new ushort[scan];
         RngState s = s18;
         for (int i = 0; i < scan; i++)
         {
             s = s.Fwd();
             uint w = s.W;
             ws[i] = w;
-            vv[i] = RngState.Range10000(w);
+            vv[i] = (ushort)RngState.Range10000(w);
         }
         int ownThr = _ownThreshold;
         var pts = new List<CandidatePoint>(scan / 20);
@@ -418,7 +418,7 @@ public sealed class RouteEngine
     private readonly record struct SimState(int Idx, int Got, int Flt, ulong Fmk, bool HitEnd);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private SimState StepRound(SimState st, int drawsPerRound, int rate, int[] vv, int[] maskA, int n1, int baseIdx, bool useWhitelist, int[]? quotaReqs)
+    private SimState StepRound(SimState st, int drawsPerRound, int rate, ushort[] vv, ushort[] maskA, int n1, int baseIdx, bool useWhitelist, int[]? quotaReqs)
     {
         if (st.HitEnd) return st;
         int i = st.Idx;
@@ -465,7 +465,7 @@ public sealed class RouteEngine
 
     private (int EndIdx, int Got, int Flt, ulong Fmk) SimFast(
         int i0, int pre, int q, int m,
-        int[] vv, uint[] ws, int[] maskA, int n1, int baseIdx, bool useWhitelist, int[]? quotaReqs)
+        ushort[] vv, uint[] ws, ushort[] maskA, int n1, int baseIdx, bool useWhitelist, int[]? quotaReqs)
     {
         int i = i0;
         int got = 0, flt = 0;
@@ -581,8 +581,8 @@ public sealed class RouteEngine
         }
     }
 
-    private sealed record ArNode(int Cost, int Fields, int CurIdx, int CurI14, int CurFloor, int Got, int Fpts, ulong Fmk, SegLink? Segs, RngState CurS);
-    private sealed record ApNode(int Cost, int Fields, int CurIdx, int Got, int Fpts, ulong Fmk, SegLink? Segs);
+    private readonly record struct ArNode(int Cost, int Fields, int CurIdx, int CurI14, int CurFloor, int Got, int Fpts, ulong Fmk, SegLink? Segs, RngState CurS);
+    private readonly record struct ApNode(int Cost, int Fields, int CurIdx, int Got, int Fpts, ulong Fmk, SegLink? Segs);
 
     private readonly record struct MapCheckResult(
         bool Ok, int Idx14, int PMin, int PFree, int PMinQ, int PFreeQ,
@@ -594,7 +594,15 @@ public sealed class RouteEngine
         int PrePMin, int PrePFree, int? PreSupMax, int SSymPre,
         int PostPMin, int PostPFree, int? PostSupMax, int SSymPost);
 
-    private struct StepEntry
+    private struct StepEntryCompact
+    {
+        public int NextIdx;
+        public byte Got;
+        public byte Flt;
+        public byte Flags; // bit 0: valid, bit 1: oob
+    }
+
+    private struct StepEntryQuota
     {
         public int NextIdx;
         public byte Got;
@@ -609,15 +617,16 @@ public sealed class RouteEngine
         private readonly int _idx0;
         private readonly int _baseIdx;
         private readonly int _n1;
-        private readonly int[] _vv;
-        private readonly int[] _maskA;
+        private readonly ushort[] _vv;
+        private readonly ushort[] _maskA;
         private readonly bool _useWhitelist;
         private readonly int[]? _quotaReqs;
-        private readonly StepEntry[]?[] _tables = new StepEntry[10][];
+        private readonly StepEntryCompact[]?[]? _compactTables;
+        private readonly StepEntryQuota[]?[]? _quotaTables;
 
         public RoundStepCache(
             RouteEngine owner, int idx0, int baseIdx, int n1,
-            int[] vv, int[] maskA, bool useWhitelist, int[]? quotaReqs)
+            ushort[] vv, ushort[] maskA, bool useWhitelist, int[]? quotaReqs)
         {
             _owner = owner;
             _idx0 = idx0;
@@ -627,6 +636,8 @@ public sealed class RouteEngine
             _maskA = maskA;
             _useWhitelist = useWhitelist;
             _quotaReqs = quotaReqs;
+            if (quotaReqs != null) _quotaTables = new StepEntryQuota[10][];
+            else _compactTables = new StepEntryCompact[10][];
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -638,26 +649,46 @@ public sealed class RouteEngine
                 return _owner.StepRound(prev, 6 * mult, isBoss ? 500 : 100, _vv, _maskA, _n1, _baseIdx, _useWhitelist, _quotaReqs);
 
             int slot = (mult - 1) * 2 + (isBoss ? 1 : 0);
-            var arr = _tables[slot];
-            if (arr == null)
+            if (_quotaReqs != null)
             {
-                arr = new StepEntry[_n1 + 1];
-                _tables[slot] = arr;
+                var arr = _quotaTables![slot];
+                if (arr == null)
+                {
+                    arr = new StepEntryQuota[_n1 + 1];
+                    _quotaTables[slot] = arr;
+                }
+                ref var e = ref arr[off];
+                if ((e.Flags & 1) == 0)
+                {
+                    var delta = _owner.StepRound(new SimState(prev.Idx, 0, 0, 0, false), 6 * mult, isBoss ? 500 : 100, _vv, _maskA, _n1, _baseIdx, _useWhitelist, _quotaReqs);
+                    e.NextIdx = delta.Idx;
+                    e.Got = (byte)Math.Min(delta.Got, 255);
+                    e.Flt = (byte)Math.Min(delta.Flt, 255);
+                    e.Fmk = delta.Fmk;
+                    e.Flags = (byte)(1 | (delta.HitEnd ? 2 : 0));
+                }
+                ulong fmk2 = MergeQuota(prev.Fmk, e.Fmk, _quotaReqs);
+                return new SimState(e.NextIdx, prev.Got + e.Got, prev.Flt + e.Flt, fmk2, (e.Flags & 2) != 0);
             }
-
-            ref var e = ref arr[off];
-            if ((e.Flags & 1) == 0)
+            else
             {
-                var delta = _owner.StepRound(new SimState(prev.Idx, 0, 0, 0, false), 6 * mult, isBoss ? 500 : 100, _vv, _maskA, _n1, _baseIdx, _useWhitelist, _quotaReqs);
-                e.NextIdx = delta.Idx;
-                e.Got = (byte)Math.Min(delta.Got, 255);
-                e.Flt = (byte)Math.Min(delta.Flt, 255);
-                e.Fmk = delta.Fmk;
-                e.Flags = (byte)(1 | (delta.HitEnd ? 2 : 0));
+                var arr = _compactTables![slot];
+                if (arr == null)
+                {
+                    arr = new StepEntryCompact[_n1 + 1];
+                    _compactTables[slot] = arr;
+                }
+                ref var e = ref arr[off];
+                if ((e.Flags & 1) == 0)
+                {
+                    var delta = _owner.StepRound(new SimState(prev.Idx, 0, 0, 0, false), 6 * mult, isBoss ? 500 : 100, _vv, _maskA, _n1, _baseIdx, _useWhitelist, null);
+                    e.NextIdx = delta.Idx;
+                    e.Got = (byte)Math.Min(delta.Got, 255);
+                    e.Flt = (byte)Math.Min(delta.Flt, 255);
+                    e.Flags = (byte)(1 | (delta.HitEnd ? 2 : 0));
+                }
+                return new SimState(e.NextIdx, prev.Got + e.Got, prev.Flt + e.Flt, 0UL, (e.Flags & 2) != 0);
             }
-
-            ulong fmk2 = _quotaReqs != null ? MergeQuota(prev.Fmk, e.Fmk, _quotaReqs) : 0UL;
-            return new SimState(e.NextIdx, prev.Got + e.Got, prev.Flt + e.Flt, fmk2, (e.Flags & 2) != 0);
         }
     }
 
@@ -751,12 +782,12 @@ public sealed class RouteEngine
 
         static bool OkSeq(int prevQ, int curQ) => !(prevQ == -1 && curQ == -1);
 
-        int scan = (maxFields / mset[0]) * (segMax + 1) * (18 * mset[^1]) + 200;
+        int scan = maxFields * (segMax + 1) * 18 + 200;
         var (ws, vvAll, pts) = PrecomputeStream(s18, idx0, scan);
         int baseIdx = idx0 + 1;
         int n1 = vvAll.Length;
 
-        var maskA = new int[n1];
+        var maskA = new ushort[n1];
         var fwIdx = Enumerable.Range(0, fwN).Select(_ => new List<int>()).ToArray();
         var pidxWhitelist = new List<int>();
         foreach (var pt in pts)
@@ -764,7 +795,7 @@ public sealed class RouteEngine
             int mk = FwMaskOf(pt.Jpos, pt.NameJa, pt.Lid, fw);
             if (mk == 0) continue;
             int o = pt.Jpos - baseIdx;
-            if (o >= 0 && o < n1) maskA[o] = mk;
+            if (o >= 0 && o < n1) maskA[o] = (ushort)mk;
             pidxWhitelist.Add(pt.Jpos);
             for (int k = 0; k < fwN; k++)
                 if (((mk >> k) & 1) != 0) fwIdx[k].Add(pt.Jpos);
@@ -932,34 +963,7 @@ public sealed class RouteEngine
         int HcFromHf(int hf) => ((hf + segCapMax - 1) / segCapMax) * minMult;
 
         (int Cost, int Fields, List<SegSpec> Segs, int EndIdx)? best = null;
-        var sols = new List<(int Cost, int Fields, int EndIdx, List<SegSpec> Segs)>();
-        var heap = new PriorityQueue<ArNode, ArHeapKey>();
-        int cnt = 0;
         int startF = floor0 > 0 ? floor0 : 0;
-        int initHf = Hf(idx0, 0, 0);
-        int initHc = HcFromHf(initHf);
-        heap.Enqueue(
-            new ArNode(0, 0, idx0, idx14_0, startF, 0, 0, 0, null, s14_0),
-            new ArHeapKey(initHc, initHf, 0, 0, idx0, idx14_0, startF, cnt++));
-
-        bool useFastDom = !quotaMode && targetN <= 32;
-        var visitedFast = useFastDom ? new Dictionary<(int, int), int[]>(4096) : null;
-        if (useFastDom)
-        {
-            var initArr = new int[targetN + 1];
-            Array.Fill(initArr, int.MaxValue);
-            initArr[0] = 0;
-            visitedFast![(idx0, idx14_0)] = initArr;
-        }
-        var visited = useFastDom ? null : new Dictionary<(int, int), List<ParetoEntry>>
-        {
-            [(idx0, idx14_0)] = [new ParetoEntry(0, 0, 0, 0, idx0)],
-        };
-
-        var stepCache = new RoundStepCache(this, idx0, baseIdx, n1, vvAll, maskA, useWhitelist, quotaReqs);
-        var preState = new SimState[segMax + 2];
-        var postState = new SimState[segMax + 2];
-        var postQ = new int[segMax + 2];
         int scanEndIdx = idx0 + scan;
 
         List<SegmentMapMeta> BuildMapMetas(List<SegSpec> segs)
@@ -1138,14 +1142,43 @@ public sealed class RouteEngine
                     if (!emittedKeys.Add(SegKey(pl1d.Segs))) return;
                     var planRec = BuildPlanRecord(pl1d.Cost, pl1d.Segs);
                     foundPlans.Add(planRec);
-                    sols.Add((planRec.Cost, planRec.Fields, planRec.EndIdx, planRec.Segs));
                     if (!best.HasValue || planRec.Cost < best.Value.Cost || (planRec.Cost == best.Value.Cost && planRec.EndIdx > best.Value.EndIdx))
                         best = (planRec.Cost, planRec.Fields, planRec.Segs, planRec.EndIdx);
                     onPlanFound?.Invoke(planRec);
-                }, quotaSpec);
+                }, quotaSpec, (ws, vvAll, pts));
             if (ct.IsCancellationRequested || res1d.Cancelled)
                 cancelled = true;
         }
+
+        // Allocate Phase 2 search tables only after Phase 1 finishes to avoid double peak memory
+        var heap = new PriorityQueue<ArNode, ArHeapKey>();
+        int cnt = 0;
+        if (!cancelled && nodeBudget > 0)
+        {
+            int initHf = Hf(idx0, 0, 0);
+            int initHc = HcFromHf(initHf);
+            heap.Enqueue(
+                new ArNode(0, 0, idx0, idx14_0, startF, 0, 0, 0, null, s14_0),
+                new ArHeapKey(initHc, initHf, 0, 0, idx0, idx14_0, startF, cnt++));
+        }
+
+        bool useFastDom = !quotaMode && targetN <= 32 && maxFields < ushort.MaxValue;
+        var visitedFast = (!cancelled && nodeBudget > 0 && useFastDom) ? new Dictionary<(int, int, bool), ushort[]>(4096) : null;
+        if (visitedFast != null)
+        {
+            var initArr = new ushort[targetN + 1];
+            Array.Fill(initArr, ushort.MaxValue);
+            initArr[0] = 0;
+            visitedFast[(idx0, idx14_0, false)] = initArr;
+        }
+        var visited = (!cancelled && nodeBudget > 0 && !useFastDom)
+            ? new Dictionary<(int, int, bool), List<ParetoEntry>> { [(idx0, idx14_0, false)] = [new ParetoEntry(0, 0, 0, 0, idx0)] }
+            : null;
+
+        var stepCache = (!cancelled && nodeBudget > 0) ? new RoundStepCache(this, idx0, baseIdx, n1, vvAll, maskA, useWhitelist, quotaReqs) : null;
+        var preState = new SimState[segMax + 2];
+        var postState = new SimState[segMax + 2];
+        var postQ = new int[segMax + 2];
 
         while (!cancelled && nodeBudget > 0 && heap.TryDequeue(out var node, out var hkey))
         {
@@ -1163,7 +1196,6 @@ public sealed class RouteEngine
                 if (!emittedKeys.Add(SegKey(matSegs))) continue;
                 var planRec = BuildPlanRecord(node.Cost, matSegs);
                 foundPlans.Add(planRec);
-                sols.Add((node.Cost, node.Fields, node.CurIdx, matSegs));
                 if (!best.HasValue || (node.Cost < best.Value.Cost || (node.Cost == best.Value.Cost && node.CurIdx > best.Value.EndIdx)))
                     best = (node.Cost, node.Fields, matSegs, node.CurIdx);
                 onPlanFound?.Invoke(planRec);
@@ -1227,7 +1259,7 @@ public sealed class RouteEngine
                 }
                 while (preComputed < op.P)
                 {
-                    preState[preComputed + 1] = stepCache.Advance(preState[preComputed], op.M, false);
+                    preState[preComputed + 1] = stepCache!.Advance(preState[preComputed], op.M, false);
                     preComputed++;
                 }
                 SimState simRes;
@@ -1239,7 +1271,7 @@ public sealed class RouteEngine
                 {
                     if (postQ[op.P] == -1)
                     {
-                        postState[op.P] = stepCache.Advance(preState[op.P], op.M, true);
+                        postState[op.P] = stepCache!.Advance(preState[op.P], op.M, true);
                         postQ[op.P] = 0;
                     }
                     int curQ = postQ[op.P];
@@ -1248,7 +1280,7 @@ public sealed class RouteEngine
                         var st = postState[op.P];
                         while (curQ < op.Q)
                         {
-                            st = stepCache.Advance(st, op.M, false);
+                            st = stepCache!.Advance(st, op.M, false);
                             curQ++;
                         }
                         postState[op.P] = st;
@@ -1257,7 +1289,7 @@ public sealed class RouteEngine
                     }
                     else
                     {
-                        var st = stepCache.Advance(preState[op.P], op.M, true);
+                        var st = stepCache!.Advance(preState[op.P], op.M, true);
                         for (int qq = 0; qq < op.Q; qq++)
                             st = stepCache.Advance(st, op.M, false);
                         simRes = st;
@@ -1277,21 +1309,22 @@ public sealed class RouteEngine
                 if (best.HasValue && f2Next > best.Value.Cost + margin) continue;
 
                 int nfields = node.Fields + op.P + 1 + op.Q;
-                var key2 = (i2, mc.Idx14);
+                var key2 = (i2, mc.Idx14, op.Q == -1);
                 if (useFastDom)
                 {
                     int gCap = got2 >= targetN ? targetN : got2;
+                    ushort ucost = (ushort)ncost;
                     if (visitedFast!.TryGetValue(key2, out var bestCosts))
                     {
-                        if (ncost >= bestCosts[gCap]) continue;
-                        for (int g = gCap; g >= 0 && ncost < bestCosts[g]; g--)
-                            bestCosts[g] = ncost;
+                        if (ucost >= bestCosts[gCap]) continue;
+                        for (int g = gCap; g >= 0 && ucost < bestCosts[g]; g--)
+                            bestCosts[g] = ucost;
                     }
                     else
                     {
-                        var arr = new int[targetN + 1];
-                        for (int g = 0; g <= gCap; g++) arr[g] = ncost;
-                        for (int g = gCap + 1; g <= targetN; g++) arr[g] = int.MaxValue;
+                        var arr = new ushort[targetN + 1];
+                        for (int g = 0; g <= gCap; g++) arr[g] = ucost;
+                        for (int g = gCap + 1; g <= targetN; g++) arr[g] = ushort.MaxValue;
                         visitedFast[key2] = arr;
                     }
                 }
@@ -1389,7 +1422,8 @@ public sealed class RouteEngine
         IProgress<SearchProgress>? progress = null,
         CancellationToken ct = default,
         Action<AutoPlanRecord>? onPlanFound = null,
-        string? quotaSpec = null)
+        string? quotaSpec = null,
+        (uint[] Ws, ushort[] VvAll, List<HitPoint> ScanFull)? precomputed = null)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var quotaItems = ParseQuotaItems(quotaSpec);
@@ -1430,20 +1464,20 @@ public sealed class RouteEngine
         });
         static bool OkSeq(int prevQ, int curQ) => !(prevQ == -1 && curQ == -1);
 
-        int scan = (maxFields / mset[0]) * (segMax + 1) * (18 * mset[^1]) + 200;
-        var (ws, vvAll, scanFull) = PrecomputeStream(s18, idx0, scan);
+        int scan = maxFields * (segMax + 1) * 18 + 200;
+        var (ws, vvAll, scanFull) = precomputed ?? PrecomputeStream(s18, idx0, scan);
         int baseIdx = idx0 + 1;
         int n1 = vvAll.Length;
 
         var fwIdx = Enumerable.Range(0, fwN).Select(_ => new List<int>()).ToArray();
-        var maskA = new int[n1];
+        var maskA = new ushort[n1];
         var pidxWhitelist = new List<int>();
         foreach (var pt in scanFull)
         {
             int mk = FwMaskOf(pt.Jpos, pt.NameJa, pt.Lid, fw);
             if (mk == 0) continue;
             int o = pt.Jpos - baseIdx;
-            if (o >= 0 && o < n1) maskA[o] = mk;
+            if (o >= 0 && o < n1) maskA[o] = (ushort)mk;
             pidxWhitelist.Add(pt.Jpos);
             for (int k = 0; k < fwN; k++)
                 if (((mk >> k) & 1) != 0) fwIdx[k].Add(pt.Jpos);
@@ -1561,6 +1595,7 @@ public sealed class RouteEngine
                     jd.Add(i2);
                     if (vvAll[o] < rate)
                     {
+                        i2 += 1;
                         int gv = RngState.Range(ws[Math.Min(o + 1, n1 - 1)], 0, 10000);
                         if (!IsOwn(gv)) i2 += 1;
                     }
@@ -1697,18 +1732,17 @@ public sealed class RouteEngine
         int startHf = Hf(idx0, 0, 0);
         int startHc = HcFromHf(startHf);
         heap.Enqueue(new ApNode(0, 0, idx0, 0, 0, 0, null), new ApHeapKey(startHc, startHf, 0, 0, idx0, 0, 0, 0));
-        bool useFastDom = !quotaMode && targetN <= 32;
-        var visitedFast = useFastDom ? new Dictionary<int, int[]>(4096) : null;
+        bool useFastDom = !quotaMode && targetN <= 32 && maxFields < ushort.MaxValue;
+        var visitedFast = useFastDom ? new Dictionary<(int, bool), ushort[]>(4096) : null;
         if (useFastDom)
         {
-            var initArr = new int[targetN + 1];
-            Array.Fill(initArr, int.MaxValue);
+            var initArr = new ushort[targetN + 1];
+            Array.Fill(initArr, ushort.MaxValue);
             initArr[0] = 0;
-            visitedFast![idx0] = initArr;
+            visitedFast![(idx0, false)] = initArr;
         }
-        var visited = useFastDom ? null : new Dictionary<int, List<ParetoEntry>> { [idx0] = [new ParetoEntry(0, 0, 0, 0, idx0)] };
+        var visited = useFastDom ? null : new Dictionary<(int, bool), List<ParetoEntry>> { [(idx0, false)] = [new ParetoEntry(0, 0, 0, 0, idx0)] };
         var stepCache = new RoundStepCache(this, idx0, baseIdx, n1, vvAll, maskA, useWhitelist, quotaReqs);
-        var sols = new List<(int Cost, int Fields, int EndIdx, List<SegSpec> Segs)>();
         var foundPlans = new List<AutoPlanRecord>();
         var preState = new SimState[segMax + 2];
         var postState = new SimState[segMax + 2];
@@ -1728,7 +1762,6 @@ public sealed class RouteEngine
             if (isGoal)
             {
                 var matSegs = SegLink.Materialize(node.Segs);
-                sols.Add((node.Cost, node.Fields, node.CurIdx, matSegs));
                 if (!best.HasValue || node.Cost < best.Value.Cost || (node.Cost == best.Value.Cost && node.CurIdx > best.Value.EndIdx))
                     best = (node.Cost, node.Fields, matSegs, node.CurIdx);
                 var planRec = BuildApPlanRecord(node.Cost, node.Fields, matSegs);
@@ -1831,27 +1864,29 @@ public sealed class RouteEngine
                 if (f2Next > maxFields) continue;
                 if (best.HasValue && f2Next > best.Value.Cost + margin) continue;
 
+                var key2 = (i2, op.Q == -1);
                 if (useFastDom)
                 {
                     int gCap = got2 >= targetN ? targetN : got2;
-                    if (visitedFast!.TryGetValue(i2, out var bestCosts))
+                    ushort ucost = (ushort)ncost;
+                    if (visitedFast!.TryGetValue(key2, out var bestCosts))
                     {
-                        if (ncost >= bestCosts[gCap]) continue;
-                        for (int g = gCap; g >= 0 && ncost < bestCosts[g]; g--)
-                            bestCosts[g] = ncost;
+                        if (ucost >= bestCosts[gCap]) continue;
+                        for (int g = gCap; g >= 0 && ucost < bestCosts[g]; g--)
+                            bestCosts[g] = ucost;
                     }
                     else
                     {
-                        var arr = new int[targetN + 1];
-                        for (int g = 0; g <= gCap; g++) arr[g] = ncost;
-                        for (int g = gCap + 1; g <= targetN; g++) arr[g] = int.MaxValue;
-                        visitedFast[i2] = arr;
+                        var arr = new ushort[targetN + 1];
+                        for (int g = 0; g <= gCap; g++) arr[g] = ucost;
+                        for (int g = gCap + 1; g <= targetN; g++) arr[g] = ushort.MaxValue;
+                        visitedFast[key2] = arr;
                     }
                 }
                 else
                 {
                     var cand = new ParetoEntry(got2, fpts2, fmk2, ncost, i2);
-                    if (visited!.TryGetValue(i2, out var paras))
+                    if (visited!.TryGetValue(key2, out var paras))
                     {
                         bool dominated = false;
                         for (int pi = 0; pi < paras.Count; pi++)
@@ -1870,7 +1905,7 @@ public sealed class RouteEngine
                     }
                     else
                     {
-                        visited[i2] = [cand];
+                        visited[key2] = [cand];
                     }
                 }
 
@@ -2213,6 +2248,7 @@ public sealed class RouteEngine
                     if (o + 2 > generated && !Ensure(o + 65536)) return i2;
                     if (vv[o] < rate)
                     {
+                        i2 += 1;
                         int go = o + 1;
                         if (go >= n1) go = n1 - 1;
                         int g2 = vv[go];
