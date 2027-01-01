@@ -106,7 +106,7 @@ public static class LiveSaveReader
                 if (permille < minPermille) minPermille = permille;
                 valid++;
             }
-            return valid == 6 ? minPermille : -1;
+            return valid > 0 ? minPermille : -1;
         }
         catch
         {
@@ -576,7 +576,8 @@ public sealed class LiveTrackerSession
             return "战斗计数异常回退，请重新读档";
         if (deltaFights > totalMobs)
             return $"道中场次超出：已打 {deltaFights} 战，方案上限 {totalMobs} 战";
-        if (seg.Q >= 0 && now.Anchor.FieldNum >= 55 && deltaFights < seg.P)
+        int bossFloor = meta?.Floors.FirstOrDefault(f => f.Type == "Boss")?.Floor ?? 55;
+        if (seg.Q >= 0 && now.Anchor.FieldNum >= bossFloor && deltaFights < seg.P)
             return $"已到 {now.Anchor.FieldNum}F 但道中不足：{deltaFights}/{seg.P} 战";
 
         return null;
@@ -678,20 +679,21 @@ public sealed class LiveTrackerSession
         }
         else
         {
+            int bossFloor = meta?.Floors.FirstOrDefault(f => f.Type == "Boss")?.Floor ?? 55;
             int remPre = Math.Max(0, seg.P - deltaFights);
-            bool bossDone = a.FieldNum > 55 || (a.FieldNum == 55 && snap.Wins > 0);
+            bool bossDone = a.FieldNum > bossFloor || (a.FieldNum == bossFloor && snap.Wins > 0);
             if (!bossDone)
             {
                 if (remPre > 0)
                 {
                     remainingPlanned = remPre + 1 + seg.Q;
-                    remainingHeadline = $"道中剩余 {remPre} 战 → 55F BOSS（已打 {deltaFights}/{seg.P}）";
+                    remainingHeadline = $"道中剩余 {remPre} 战 → {bossFloor}F BOSS（已打 {deltaFights}/{seg.P}）";
                 }
                 else
                 {
                     nextIsBoss = true;
                     remainingPlanned = 1 + seg.Q;
-                    remainingHeadline = a.FieldNum == 55 ? "已到 55F：直接打 BOSS" : "道中已够，直奔 55F 打 BOSS";
+                    remainingHeadline = a.FieldNum == bossFloor ? $"已到 {bossFloor}F：直接打 BOSS" : $"道中已够，直奔 {bossFloor}F 打 BOSS";
                 }
             }
             else
@@ -725,7 +727,8 @@ public sealed class LiveTrackerSession
                 nextHint = "下层 " + DescribeFloor(nextFi, meta, seg, plan2d, engine, data, lang);
         }
 
-        bool curBossDone = a.InMaze && seg.Q >= 0 && (a.FieldNum > 55 || (a.FieldNum == 55 && snap.Wins > 0));
+        int hudBossFloor = meta?.Floors.FirstOrDefault(f => f.Type == "Boss")?.Floor ?? 55;
+        bool curBossDone = a.InMaze && seg.Q >= 0 && (a.FieldNum > hudBossFloor || (a.FieldNum == hudBossFloor && snap.Wins > 0));
         var nextDrops = FindNextDrops(Plan, RoundIndex + 1, a.InMaze, deltaFights, seg.P, curBossDone, engine, lang, showLowRarity);
 
         string? drift = DetectDrift(RoundBaseFights, RoundOriginFloor, snap, meta, seg);

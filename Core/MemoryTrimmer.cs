@@ -7,7 +7,7 @@ internal static class MemoryTrimmer
     private static int _trimming;
 
     /// <summary>
-    /// Runs a single non-reentrant background LOH/Gen2 compaction after heavy route searches
+    /// Triggers a single non-reentrant, non-blocking background Gen2 GC after heavy route searches
     /// without stalling subsequent searches or evicting active UI pages.
     /// </summary>
     public static void TrimBackground()
@@ -19,8 +19,7 @@ internal static class MemoryTrimmer
         {
             try
             {
-                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
-                GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false, compacting: true);
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false);
             }
             catch
             {

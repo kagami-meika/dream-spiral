@@ -20,7 +20,7 @@ public readonly record struct RngState(uint X, uint Y, uint Z, uint W)
     public static int Range(uint wi, int min, int max)
     {
         uint r = unchecked((uint)(max - min));
-        if (r == 0) return min;
+        if (r <= 1) return min;
         uint step = (0xFFFFFFFEu / r) + 1u;
         return min + (int)(unchecked(wi - 1u) / step);
     }

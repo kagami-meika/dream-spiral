@@ -271,7 +271,6 @@ public sealed class MapPredictor
         var cands = new List<string>(2);
         int selIdx = 0;
         string t1 = "", t2 = "";
-        bool collided = false;
 
         if (fork)
         {
@@ -283,7 +282,6 @@ public sealed class MapPredictor
             if (includeDetail) detail.Add($"两选 Range(14,1,Σfork+1): {v1}→{t1}, {v2}→{t2}");
             if (t1 == t2)
             {
-                collided = true;
                 var (t3, v3, s3, idx3) = DrawWeighted(s, idx, floor, "fork");
                 s = s3;
                 idx = idx3;
@@ -504,7 +502,9 @@ public sealed class MapPredictor
                         if (total >= p) { exitFloor = fl; break; }
                     }
                     if (exitFloor == null)
-                        infeasible = $"P={p} 超出 {curFloor}..{hardCap}F 供给上界(退出段不进 Boss 层)";
+                        infeasible = curFloor > hardCap
+                            ? $"当前在 Boss 层({curFloor}F)，退出段不进 Boss 层"
+                            : $"P={p} 超出 {curFloor}..{hardCap}F 供给上界(退出段不进 Boss 层)";
                 }
             }
 

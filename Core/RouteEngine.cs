@@ -173,7 +173,7 @@ public sealed class RouteEngine
             lid = 331000100 + fv.Value + 1;
             rank = "SR";
         }
-        else if (gv < 9750.0)
+        else if (gv < _ownThreshold)
         {
             lid = 331000200 + fv.Value + 1;
             rank = "SSR通用";
@@ -795,7 +795,7 @@ public sealed class RouteEngine
             int mk = FwMaskOf(pt.Jpos, pt.NameJa, pt.Lid, fw);
             if (mk == 0) continue;
             int o = pt.Jpos - baseIdx;
-            if (o >= 0 && o < n1) maskA[o] = (ushort)mk;
+            if (o >= 0 && o < n1) maskA[o] = quotaMode ? (ushort)mk : (ushort)1;
             pidxWhitelist.Add(pt.Jpos);
             for (int k = 0; k < fwN; k++)
                 if (((mk >> k) & 1) != 0) fwIdx[k].Add(pt.Jpos);
@@ -1480,7 +1480,7 @@ public sealed class RouteEngine
             int mk = FwMaskOf(pt.Jpos, pt.NameJa, pt.Lid, fw);
             if (mk == 0) continue;
             int o = pt.Jpos - baseIdx;
-            if (o >= 0 && o < n1) maskA[o] = (ushort)mk;
+            if (o >= 0 && o < n1) maskA[o] = quotaMode ? (ushort)mk : (ushort)1;
             pidxWhitelist.Add(pt.Jpos);
             for (int k = 0; k < fwN; k++)
                 if (((mk >> k) & 1) != 0) fwIdx[k].Add(pt.Jpos);

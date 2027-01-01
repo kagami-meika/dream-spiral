@@ -1211,7 +1211,7 @@ public partial class MainWindow : Window
 
         var (aEff, bEff) = EncounterBudget.RangeParams(_data.Model, ["Normal"]);
         int anchorFloor = _arResult?.AnchorFloor ?? (RbArIn.IsChecked == true && _lastAnchor is { InMaze: true } ? _lastAnchor.FieldNum : 0);
-        double? enc0 = anchorFloor > 0 ? _lastAnchor?.EncDist : null;
+        double? enc0 = anchorFloor > 0 ? (_arPlanAnchorSnapshot?.Anchor.EncDist ?? _lastAnchor?.EncDist) : null;
 
         for (int i = 0; i < pl.Segs.Count; i++)
         {
