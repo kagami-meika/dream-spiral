@@ -198,19 +198,19 @@ public sealed class MapPredictor
         };
     }
 
-    private int PickTypeIdx(List<string> cands, string policy, Dictionary<int, int>? bind, int floor)
+    private int PickByDrawnMaps(List<string> candMaps, string policy, Dictionary<int, int>? bind, int floor)
     {
         if (bind != null)
         {
             int i = bind.GetValueOrDefault(floor, 0);
-            return (i >= 0 && i < cands.Count) ? i : 0;
+            return (i >= 0 && i < candMaps.Count) ? i : 0;
         }
         bool isMax = policy == "max";
         int bestIdx = 0;
-        double bestVal = isMax ? _data.GetTypeLSpan(cands[0]).MaxL : _data.GetTypeLSpan(cands[0]).MinL;
-        for (int i = 1; i < cands.Count; i++)
+        double bestVal = _data.WalkL(candMaps[0]);
+        for (int i = 1; i < candMaps.Count; i++)
         {
-            double val = isMax ? _data.GetTypeLSpan(cands[i]).MaxL : _data.GetTypeLSpan(cands[i]).MinL;
+            double val = _data.WalkL(candMaps[i]);
             if (isMax ? val > bestVal : val < bestVal)
             {
                 bestVal = val;
@@ -230,6 +230,7 @@ public sealed class MapPredictor
         Dictionary<int, int>? forkBind = null,
         bool includeDetail = true)
     {
+        int startIdx = idx;
         List<string> detail = includeDetail ? new List<string>(4) : EmptyDetail;
         bool isBoss = (floor % 5) == 0;
         bool fromBoss = curFloor.HasValue && curFloor.Value > 0 && (curFloor.Value % 5) == 0;
@@ -289,8 +290,6 @@ public sealed class MapPredictor
                 cands = [t1, t3];
                 if (includeDetail) detail.Add($"撞车({t1}) 补抽: {v3}→{t3}");
             }
-            selIdx = PickTypeIdx(cands, forkPolicy, forkBind, floor);
-            if (includeDetail) detail.Add($"分岔选支(策略 {(forkBind != null ? "dict" : forkPolicy)}): 选项{selIdx + 1} {cands[selIdx]}");
         }
         else
         {
@@ -300,32 +299,49 @@ public sealed class MapPredictor
             if (includeDetail) detail.Add($"字段抽 Range(14,1,10001)={v1} → {t1}");
         }
 
-        string selType = cands[selIdx];
-        var (mapLabel, mapV, sEnd, idxEnd) = DrawMap(s, idx, selType);
-        s = sEnd;
-        idx = idxEnd;
-
+        string mapLabel;
+        int mapV;
         Dictionary<string, string>? mapsByCand = null;
         if (cands.Count > 1)
         {
+            idx += 1;
+            s = s.Fwd();
+            uint mapWord = s.W;
+            var candMaps = new List<string>(cands.Count);
+            var candVs = new List<int>(cands.Count);
             mapsByCand = new Dictionary<string, string>(cands.Count);
             foreach (string t in cands)
             {
                 var arr = Maps[t];
-                mapsByCand[t] = mapV < arr.Length ? arr[mapV] : arr[^1];
+                int v = RngState.Range(mapWord, 0, arr.Length);
+                string mp = arr[v];
+                candMaps.Add(mp);
+                candVs.Add(v);
+                mapsByCand[t] = mp;
             }
+            selIdx = PickByDrawnMaps(candMaps, forkPolicy, forkBind, floor);
+            string selType = cands[selIdx];
+            mapLabel = candMaps[selIdx];
+            mapV = candVs[selIdx];
             if (includeDetail)
             {
-                string joined = string.Join(" / ", cands.Select(t => $"{t}→{mapsByCand[t]}"));
-                detail.Add($"地图实例 Range(14,0,{Maps[selType].Length})={mapV} (选定{selType} → {mapsByCand[selType]}): {joined}");
+                detail.Add($"分岔选支(策略 {(forkBind != null ? "dict" : forkPolicy)}): 选项{selIdx + 1} {selType}");
+                string joined = string.Join(" / ", Enumerable.Range(0, cands.Count).Select(i => $"{cands[i]}→{candMaps[i]}"));
+                detail.Add($"地图实例 Range(14,0,{Maps[selType].Length})={mapV} (选定{selType} → {mapLabel}): {joined}");
             }
         }
-        else if (includeDetail)
+        else
         {
-            detail.Add($"地图实例 Range(14,0,{Maps[cands[0]].Length})={mapV} → {mapLabel}");
+            var (lbl, v, sEnd, idxEnd) = DrawMap(s, idx, cands[0]);
+            s = sEnd;
+            idx = idxEnd;
+            mapLabel = lbl;
+            mapV = v;
+            if (includeDetail)
+                detail.Add($"地图实例 Range(14,0,{Maps[cands[0]].Length})={mapV} → {mapLabel}");
         }
 
-        int consumedHint = !fork ? 3 : ((collided && cands.Count > 1) ? 5 : 4);
+        int consumedHint = idx - startIdx;
         return new FloorPredictResult
         {
             Floor = floor,

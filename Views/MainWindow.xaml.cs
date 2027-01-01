@@ -617,7 +617,7 @@ public partial class MainWindow : Window
             {
                 var (i18, i14) = SeedReader.ReadStreams(sp);
                 FullAnchor? fa = i18 != null ? _mp.ReadFullAnchor(i18.Path) : null;
-                if (i18 != null) SeedReader.SaveSeedLog(i18, i14, "v0.3.5");
+                if (i18 != null) SeedReader.SaveSeedLog(i18, i14, "v0.3.6");
                 string? wp = fa != null ? LiveSaveReader.ResolveSiblingPath(i18!.Path, fa.WsFile) : null;
                 string? mp = fa != null ? LiveSaveReader.ResolveSiblingPath(i18!.Path, fa.MazeFile) : null;
                 string? hp = i18 != null ? LiveSaveReader.ResolveHpPath(i18.Path) : null;

@@ -1126,6 +1126,7 @@ public sealed class RouteEngine
 
         int pops = 0;
         bool exact = false;
+        bool budgetExceeded = false;
         bool cancelled = false;
         int margin = collectPlans == 1 ? 0 : 2;
 
@@ -1205,7 +1206,7 @@ public sealed class RouteEngine
             if (node.CurIdx > hiIdx) continue;
 
             pops += 1;
-            if (pops > nodeBudget) break;
+            if (pops > nodeBudget) { budgetExceeded = true; break; }
             if (progress != null && (pops % 5000 == 0))
                 progress.Report(new SearchProgress("search", pops, best?.Cost, best?.EndIdx, node.Got, node.Fpts, fwN));
 
@@ -1360,6 +1361,8 @@ public sealed class RouteEngine
                     new ArHeapKey(f2Next, nfields + hf2, ncost, nfields, i2, mc.Idx14, 0, cnt++));
             }
         }
+        if (!cancelled && nodeBudget > 0 && !budgetExceeded && best.HasValue)
+            exact = true;
 
         if (!best.HasValue)
         {
@@ -1749,6 +1752,7 @@ public sealed class RouteEngine
         var postQ = new int[segMax + 2];
         int pops = 0;
         bool exact = false;
+        bool budgetExceeded = false;
         bool cancelled = false;
         int margin = collectPlans == 1 ? 0 : 2;
 
@@ -1772,7 +1776,7 @@ public sealed class RouteEngine
             if (node.Cost >= maxFields) continue;
             if (node.CurIdx > hiIdx) continue;
             pops += 1;
-            if (pops > popBudget) break;
+            if (pops > popBudget) { budgetExceeded = true; break; }
             if (progress != null && pops % 10000 == 0)
                 progress.Report(new SearchProgress("search", pops, best?.Cost, best?.EndIdx, node.Got, node.Fpts, fwN));
 
@@ -1915,8 +1919,10 @@ public sealed class RouteEngine
                     new ApHeapKey(f2Next, nfields + hf2, ncost, nfields, i2, got2, fpts2, fmk2));
             }
         }
+        if (!cancelled && popBudget > 0 && !budgetExceeded && best.HasValue)
+            exact = true;
 
-        if (foundPlans.Count == 0 && best.HasValue)
+        if (best.HasValue && !foundPlans.Any(p => p.Segs.SequenceEqual(best.Value.Segs)))
         {
             var greedyRec = BuildApPlanRecord(best.Value.Cost, best.Value.Fields, best.Value.Segs);
             foundPlans.Add(greedyRec);
