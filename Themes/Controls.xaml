@@ -525,16 +525,16 @@
     </Style.Triggers>
   </Style>
 
-  <!-- GridSplitter (Sharp 1px Hairline) -->
+  <!-- GridSplitter (Sharp 1px Vertical Hairline) -->
   <Style TargetType="GridSplitter">
     <Setter Property="Background" Value="Transparent"/>
-    <Setter Property="Cursor" Value="SizeNS"/>
+    <Setter Property="Cursor" Value="SizeWE"/>
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="GridSplitter">
           <Grid Background="Transparent">
-            <Rectangle Height="1" Fill="{DynamicResource BorderDefault}" VerticalAlignment="Center"/>
-            <Rectangle Height="3" Width="36" Fill="{DynamicResource BorderFocus}" Opacity="0.45" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            <Rectangle Width="1" Fill="{DynamicResource BorderDefault}" HorizontalAlignment="Center"/>
+            <Rectangle Width="3" Height="36" Fill="{DynamicResource BorderFocus}" Opacity="0.45" HorizontalAlignment="Center" VerticalAlignment="Center"/>
           </Grid>
         </ControlTemplate>
       </Setter.Value>

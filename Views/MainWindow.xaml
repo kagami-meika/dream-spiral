@@ -473,7 +473,7 @@
           <Grid>
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="1.15*" MinWidth="360"/>
-              <ColumnDefinition Width="8"/>
+              <ColumnDefinition Width="7"/>
               <ColumnDefinition Width="*" MinWidth="340"/>
             </Grid.ColumnDefinitions>
 
@@ -528,6 +528,8 @@
                 </DataGrid>
               </Grid>
             </Border>
+
+            <GridSplitter Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Stretch" Width="7"/>
 
             <!-- Right: Results -->
             <Border Grid.Column="2" Style="{StaticResource Card}" Padding="0">

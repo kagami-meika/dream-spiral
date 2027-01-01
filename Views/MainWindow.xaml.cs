@@ -1183,7 +1183,11 @@ public partial class MainWindow : Window
         }
         if (pl.SwallowedPts.Count > 0)
         {
-            string swn = string.Join("，", pl.SwallowedPts.Select(p => p.Lid.HasValue ? (_data.NameDisp(p.Lid, _lang) ?? p.NameJa) : "专属").Distinct());
+            string swn = string.Join("，", pl.SwallowedPts
+                .Select(p => p.Lid.HasValue ? (_data.NameDisp(p.Lid, _lang) ?? p.NameJa) : "专属")
+                .GroupBy(name => name)
+                .OrderByDescending(g => g.Count())
+                .Select(g => $"{g.Key} ×{g.Count()}"));
             PanelArDrops.Children.Add(MakeAlertCard($"互斥跳过 {pl.SwallowedPts.Count} 个候选点", swn, "Danger"));
         }
 
