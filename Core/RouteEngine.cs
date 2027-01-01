@@ -338,7 +338,7 @@ public sealed class RouteEngine
     public int FwMaskOf(int jpos, string nmJa, int? lid, List<FilterItem> fw)
     {
         if (fw.Count == 0) return 0;
-        var nms = lid.HasValue ? _data.NamesAll(lid) : [nmJa];
+        var nms = lid.HasValue ? _data.NamesAll(lid) : (string.IsNullOrEmpty(nmJa) ? ["专属", "SSR专属"] : ["专属", "SSR专属", nmJa]);
         if (lid.HasValue && nms.Count == 0 && !string.IsNullOrEmpty(nmJa)) nms.Add(nmJa);
         int mask = 0;
         for (int k = 0; k < fw.Count; k++)
@@ -541,7 +541,7 @@ public sealed class RouteEngine
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool Dominates(ParetoEntry v, int qCount) =>
-            Got >= v.Got && Fpts >= v.Fpts && QuotaDominates(Fmk, v.Fmk, qCount) && Cost <= v.Cost && Idx >= v.Idx;
+            Got >= v.Got && (qCount > 0 ? QuotaDominates(Fmk, v.Fmk, qCount) : Fpts >= v.Fpts) && Cost <= v.Cost && Idx >= v.Idx;
     }
 
     private sealed class ArWorkerScratch(int segMax)
@@ -549,7 +549,7 @@ public sealed class RouteEngine
         public readonly SimState[] PreState = new SimState[segMax + 2];
         public readonly SimState[] PostState = new SimState[segMax + 2];
         public readonly int[] PostQ = new int[segMax + 2];
-        public readonly MapCheckResult[] BossQCache = new MapCheckResult[segMax + 2];
+        public readonly BossPostTemplate[] BossQCache = new BossPostTemplate[segMax + 2];
         public readonly int[] BossQGen = new int[segMax + 2];
         public readonly MapCheckResult[] ExitPCache = new MapCheckResult[segMax + 2];
         public readonly int[] ExitPGen = new int[segMax + 2];
@@ -587,9 +587,12 @@ public sealed class RouteEngine
         int? ExitFloor, double Detour, int? SupPre, int? SupPost,
         int SSymPre, int SSymPost, RngState S14);
 
-    private readonly record struct BossMapTemplate(
-        bool ChainOk, bool PostOk, int Idx14, RngState S14, int? ExitFloor,
-        int PrePMin, int PrePFree, int? PreSupMax, int SSymPre,
+    private readonly record struct BossPreTemplate(
+        bool ChainOk, int BossFloor, int Idx14, RngState S14,
+        int PrePMin, int PrePFree, int? PreSupMax, int SSymPre);
+
+    private readonly record struct BossPostTemplate(
+        bool PostOk, int Idx14, RngState S14, int? ExitFloor,
         int PostPMin, int PostPFree, int? PostSupMax, int SSymPost);
 
     private struct StepEntryCompact
@@ -792,6 +795,13 @@ public sealed class RouteEngine
                 return new AutoRouteResult { Ok = false, Msg = $"首段固定参数不可行: 剩余总场数 {firstLen.Value}(含BOSS) 超出本段上限 {segMax + 1}", Gated = gated, ModelConfidence = model.Confidence };
             firstOpts.Sort((a, b) => a.P.CompareTo(b.P));
         }
+        else if (floor0 > 0 && floor0 % 5 == 0)
+        {
+            int qMax0 = Math.Max(0, SegCap(0));
+            foreach (int m in mset)
+                for (int q = 0; q < qMax0; q++)
+                    firstOpts.Add(new SegSpec(0, q, m));
+        }
 
         static bool OkSeq(int prevQ, int curQ) => !(prevQ == -1 && curQ == -1);
 
@@ -832,7 +842,8 @@ public sealed class RouteEngine
             return new AutoRouteResult { Ok = false, Msg = $"当前生命石上限内仅找到 {pidxTarget.Count} 个{poolName}，不足目标 {targetN} 个 — 请加大生命石上限或调整条件", Gated = gated, ModelConfidence = model.Confidence };
         }
 
-        var bossMemo = new ConcurrentDictionary<(int I14, int Q, int CurFloor), BossMapTemplate>();
+        var bossPreMemo = new ConcurrentDictionary<(int I14, int CurFloor), BossPreTemplate>();
+        var bossPostMemo = new ConcurrentDictionary<(int BossI14, int BossFloor, int Q), BossPostTemplate>();
         var exitMemo = new ConcurrentDictionary<(int I14, int P, int CurFloor), MapCheckResult>();
         int SymOfFloors(List<FloorInfo> fls)
         {
@@ -842,61 +853,82 @@ public sealed class RouteEngine
             return sum;
         }
 
-        BossMapTemplate GetBossTemplate(int i14, int q, int curFloor, RngState curS)
+        BossPreTemplate GetBossPreTemplate(int i14, int curFloor, RngState curS)
         {
-            int qClamped = Math.Max(0, q);
-            var key = (i14, qClamped, curFloor);
-            if (bossMemo.TryGetValue(key, out var cached)) return cached;
+            var key = (i14, curFloor);
+            if (bossPreMemo.TryGetValue(key, out var cached)) return cached;
 
-            var chain = _mp.AdvanceSegment(curS, i14, curFloor, "boss", 0, qClamped, model, "min", curFloor > 0 ? map0 : null, includeDetail: false);
-            BossMapTemplate tmpl;
+            var chain = _mp.AdvanceSegment(curS, i14, curFloor, "boss", 0, 0, model, "min", curFloor > 0 ? map0 : null, includeDetail: false);
+            BossPreTemplate tmpl;
             if (chain.Infeasible != null)
             {
-                tmpl = new BossMapTemplate(false, false, i14, curS, null, 0, 0, null, 0, 0, 0, null, 0);
+                tmpl = new BossPreTemplate(false, 55, i14, curS, 0, 0, null, 0);
             }
             else
             {
                 var bud = _eb.ComputeSegmentBudget(chain, model);
                 var pb = bud.Pre;
-                var qb = bud.Post;
-                int sSymPre = 0, sSymPost = 0;
-                bool seenBoss = false;
+                int sSymPre = 0;
+                int bossFl = chain.ExitFloor ?? 55;
                 foreach (var f in chain.Floors)
                 {
-                    if (f.Type == "Boss") { seenBoss = true; continue; }
-                    if (_data.WalkData.TryGetValue(f.Map, out var wl))
-                    {
-                        if (seenBoss) sSymPost += wl.NSymbolsOnPath;
-                        else sSymPre += wl.NSymbolsOnPath;
-                    }
+                    if (f.Type == "Boss") { bossFl = f.Floor; break; }
+                    if (_data.WalkData.TryGetValue(f.Map, out var wl)) sSymPre += wl.NSymbolsOnPath;
                 }
-                bool postOk = qClamped <= 0 || (qb != null && (qClamped - sSymPost) >= qb.PMin && (qb.SupplyMax is null || qClamped <= qb.SupplyMax.Value));
-                tmpl = new BossMapTemplate(
-                    true, postOk, chain.Idx14, chain.S14, chain.ExitFloor,
-                    pb.PMin, pb.PFree, pb.SupplyMax, sSymPre,
-                    qb?.PMin ?? 0, qb?.PFree ?? 0, qb?.SupplyMax, sSymPost);
+                tmpl = new BossPreTemplate(true, bossFl, chain.Idx14, chain.S14, pb.PMin, pb.PFree, pb.SupplyMax, sSymPre);
             }
-            bossMemo[key] = tmpl;
+            bossPreMemo[key] = tmpl;
             return tmpl;
+        }
+
+        BossPostTemplate GetBossPostTemplate(BossPreTemplate pre, int q)
+        {
+            if (!pre.ChainOk)
+                return new BossPostTemplate(false, pre.Idx14, pre.S14, null, 0, 0, null, 0);
+            int qClamped = Math.Max(0, q);
+            if (qClamped == 0)
+                return new BossPostTemplate(true, pre.Idx14, pre.S14, pre.BossFloor, 0, 0, null, 0);
+
+            var key = (pre.Idx14, pre.BossFloor, qClamped);
+            if (bossPostMemo.TryGetValue(key, out var cached)) return cached;
+
+            var (postFloors, exitFl, sEnd, idxEnd, inf) = _mp.AdvancePostBoss(pre.S14, pre.Idx14, pre.BossFloor, qClamped, model, "min", includeDetail: false);
+            BossPostTemplate post;
+            if (inf != null)
+            {
+                post = new BossPostTemplate(false, idxEnd, sEnd, null, 0, 0, null, 0);
+            }
+            else
+            {
+                var qb = _eb.ComputePartBudget(postFloors, model);
+                int sSymPost = SymOfFloors(postFloors);
+                bool postOk = (qClamped - sSymPost) >= qb.PMin && (qb.SupplyMax is null || qClamped <= qb.SupplyMax.Value);
+                post = new BossPostTemplate(postOk, idxEnd, sEnd, exitFl, qb.PMin, qb.PFree, qb.SupplyMax, sSymPost);
+            }
+            bossPostMemo[key] = post;
+            return post;
         }
 
         MapCheckResult MapCheck(int i14, string kind, int p, int q, int curFloor, RngState curS)
         {
             if (kind == "boss")
             {
-                var tmpl = GetBossTemplate(i14, q, curFloor, curS);
-                if (!tmpl.ChainOk || !tmpl.PostOk)
+                var pre = GetBossPreTemplate(i14, curFloor, curS);
+                if (!pre.ChainOk)
                     return new MapCheckResult(false, i14, 0, 0, 0, 0, null, 0, null, null, 0, 0, curS);
-                int darkPre = p - tmpl.SSymPre;
-                bool okp = darkPre >= tmpl.PrePMin && (tmpl.PreSupMax is null || p <= tmpl.PreSupMax.Value);
+                var post = GetBossPostTemplate(pre, q);
+                if (!post.PostOk)
+                    return new MapCheckResult(false, i14, 0, 0, 0, 0, null, 0, null, null, 0, 0, curS);
+                int darkPre = p - pre.SSymPre;
+                bool okp = darkPre >= pre.PrePMin && (pre.PreSupMax is null || p <= pre.PreSupMax.Value);
                 return new MapCheckResult(
-                    okp, tmpl.Idx14,
-                    tmpl.PrePMin, tmpl.PrePFree,
-                    tmpl.PostPMin, tmpl.PostPFree,
-                    tmpl.ExitFloor, 0,
-                    tmpl.PreSupMax, tmpl.PostSupMax,
-                    tmpl.SSymPre, tmpl.SSymPost,
-                    tmpl.S14);
+                    okp, post.Idx14,
+                    pre.PrePMin, pre.PrePFree,
+                    post.PostPMin, post.PostPFree,
+                    post.ExitFloor, 0,
+                    pre.PreSupMax, post.PostSupMax,
+                    pre.SSymPre, post.SSymPost,
+                    post.S14);
             }
 
             var ekey = (i14, p, curFloor);
@@ -1219,9 +1251,9 @@ public sealed class RouteEngine
         {
             var opts = (firstOpts.Count > 0 && node.Segs == null) ? firstOpts : segOpts;
             int prevQ = node.Segs != null ? node.Segs.Seg.Q : int.MinValue;
-            var bossBase = GetBossTemplate(node.CurI14, 0, node.CurFloor, node.CurS);
-            int minBossP = bossBase.ChainOk ? bossBase.PrePMin + bossBase.SSymPre : int.MaxValue;
-            int maxBossP = bossBase.ChainOk ? (bossBase.PreSupMax ?? segMax) : -1;
+            var bossPre = GetBossPreTemplate(node.CurI14, node.CurFloor, node.CurS);
+            int minBossP = bossPre.ChainOk ? bossPre.PrePMin + bossPre.SSymPre : int.MaxValue;
+            int maxBossP = bossPre.ChainOk ? (bossPre.PreSupMax ?? segMax) : -1;
             int lastM = -1;
             int preComputed = 0;
             int mcGen = ++sc.McGen;
@@ -1231,11 +1263,12 @@ public sealed class RouteEngine
                 if (prevQ != int.MinValue && !OkSeq(prevQ, op.Q)) continue;
                 int ncost = node.Cost + op.M;
                 if (ncost > costLimit) break;
-                if (op.Q >= 0 && (op.P < minBossP || op.P > maxBossP)) continue;
 
-                MapCheckResult mc;
+                int nextI14;
+                RngState nextS14;
                 if (op.Q == -1)
                 {
+                    MapCheckResult mc;
                     if (op.P < sc.ExitPGen.Length && sc.ExitPGen[op.P] == mcGen)
                     {
                         mc = sc.ExitPCache[op.P];
@@ -1245,20 +1278,27 @@ public sealed class RouteEngine
                         mc = MapCheck(node.CurI14, "exit_only", op.P, op.Q, node.CurFloor, node.CurS);
                         if (op.P < sc.ExitPGen.Length) { sc.ExitPCache[op.P] = mc; sc.ExitPGen[op.P] = mcGen; }
                     }
+                    if (!mc.Ok) continue;
+                    nextI14 = mc.Idx14;
+                    nextS14 = mc.S14;
                 }
                 else
                 {
+                    if (!bossPre.ChainOk || op.P < minBossP || op.P > maxBossP) continue;
+                    BossPostTemplate post;
                     if (op.Q < sc.BossQGen.Length && sc.BossQGen[op.Q] == mcGen)
                     {
-                        mc = sc.BossQCache[op.Q];
+                        post = sc.BossQCache[op.Q];
                     }
                     else
                     {
-                        mc = MapCheck(node.CurI14, "boss", op.P, op.Q, node.CurFloor, node.CurS);
-                        if (op.Q < sc.BossQGen.Length) { sc.BossQCache[op.Q] = mc; sc.BossQGen[op.Q] = mcGen; }
+                        post = GetBossPostTemplate(bossPre, op.Q);
+                        if (op.Q < sc.BossQGen.Length) { sc.BossQCache[op.Q] = post; sc.BossQGen[op.Q] = mcGen; }
                     }
+                    if (!post.PostOk) continue;
+                    nextI14 = post.Idx14;
+                    nextS14 = post.S14;
                 }
-                if (!mc.Ok) continue;
 
                 if (op.M != lastM)
                 {
@@ -1319,7 +1359,7 @@ public sealed class RouteEngine
 
                 int nfields = node.Fields + op.P + 1 + op.Q;
                 var nextSegs = new SegLink(op, node.Segs, (node.Segs?.Count ?? 0) + 1);
-                outList.Add((f2Next, new ArNode(ncost, nfields, i2, mc.Idx14, 0, got2, fpts2, fmk2, nextSegs, mc.S14)));
+                outList.Add((f2Next, new ArNode(ncost, nfields, i2, nextI14, 0, got2, fpts2, fmk2, nextSegs, nextS14)));
             }
         }
 

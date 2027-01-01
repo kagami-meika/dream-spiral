@@ -174,6 +174,7 @@ public static class SeedReader
         if (root.ValueKind != JsonValueKind.Array) return lots;
         foreach (var it in root.EnumerateArray())
         {
+            if (it.ValueKind != JsonValueKind.Object) continue;
             if (it.TryGetProperty("_lotteryType", out var ltEl) && ltEl.ValueKind == JsonValueKind.Number &&
                 it.TryGetProperty("_index", out var ixEl) && ixEl.ValueKind == JsonValueKind.Number)
             {
@@ -210,12 +211,22 @@ public static class SeedReader
         return unchecked((uint)el.GetInt64());
     }
 
-    public static string? SaveSeedLog(StreamInfo info18, StreamInfo? info14, string appVersion = "v2.0")
+    private static string? _lastLoggedSeedKey;
+
+    public static string? SaveSeedLog(StreamInfo info18, StreamInfo? info14, string? appVersion = null)
     {
         try
         {
-            string exeDir = Path.GetDirectoryName(Environment.ProcessPath ?? AppContext.BaseDirectory) ?? AppContext.BaseDirectory;
-            string logDir = Path.Combine(exeDir, "seeds_log");
+            string dedupKey = $"{info18.Path}|{info18.Mtime}|{info18.Index}|{info14?.Index}";
+            if (string.Equals(_lastLoggedSeedKey, dedupKey, StringComparison.Ordinal))
+                return null;
+
+            if (string.IsNullOrWhiteSpace(appVersion))
+            {
+                var ver = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
+                appVersion = ver != null ? $"v{ver.Major}.{ver.Minor}.{ver.Build}" : "v0.3.8";
+            }
+            string logDir = Path.Combine(AppContext.BaseDirectory, "seeds_log");
             Directory.CreateDirectory(logDir);
             string logFile = Path.Combine(logDir, "seed_history.jsonl");
             var rec = new Dictionary<string, object?>
@@ -240,6 +251,7 @@ public static class SeedReader
             }
             string json = JsonSerializer.Serialize(rec);
             File.AppendAllText(logFile, json + Environment.NewLine, Encoding.UTF8);
+            _lastLoggedSeedKey = dedupKey;
             return logFile;
         }
         catch

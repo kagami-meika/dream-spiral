@@ -637,6 +637,88 @@ public sealed class MapPredictor
         }
     }
 
+    public (List<FloorInfo> PostFloors, int? ExitFloor, RngState S14, int Idx14, string? Infeasible) AdvancePostBoss(
+        RngState s14AfterBoss,
+        int idx14AfterBoss,
+        int bossFloor,
+        int q,
+        EncounterModel? model = null,
+        string forkPolicy = "min",
+        bool includeDetail = false)
+    {
+        model ??= _data.Model;
+        RngState s = s14AfterBoss;
+        int idx = idx14AfterBoss;
+        q = Math.Max(0, q);
+        if (q == 0)
+            return ([], bossFloor, s, idx, null);
+
+        var postFloors = new List<FloorInfo>(4);
+        int acc = 0;
+        int fl = bossFloor + 1;
+        int hardCap = bossFloor + 4;
+        int? exitFloor = bossFloor;
+        string? infeasible = null;
+
+        while (fl <= hardCap)
+        {
+            int before = idx;
+            var r = PredictFloor(s, idx, fl, ForkRateDefault, fl - 1, forkPolicy, null, includeDetail);
+            List<FloorCandidate> cands;
+            bool isFork;
+            FloorCandidate sel;
+            int si;
+            if (r.Type == "FORK" || r.MapsByCand != null)
+            {
+                isFork = true;
+                cands = new List<FloorCandidate>(r.Candidates.Count);
+                foreach (string t in r.Candidates)
+                {
+                    string mp = r.MapsByCand != null && r.MapsByCand.TryGetValue(t, out var mapped) ? mapped : r.MapSingle;
+                    cands.Add(new FloorCandidate { Type = t, Map = mp, V = r.MapV, L = _data.WalkL(mp) });
+                }
+                si = (r.SelIdx >= 0 && r.SelIdx < cands.Count) ? r.SelIdx : 0;
+                sel = cands[si];
+            }
+            else
+            {
+                isFork = false;
+                si = 0;
+                sel = new FloorCandidate { Type = r.Type, Map = r.MapSingle, V = r.MapV, L = _data.WalkL(r.MapSingle) };
+                cands = [sel];
+            }
+            postFloors.Add(new FloorInfo
+            {
+                Floor = fl,
+                Type = sel.Type,
+                Map = sel.Map,
+                IsFork = isFork,
+                Candidates = cands,
+                L = sel.L,
+                SelIdx = si,
+                NGates = _data.WalkGates(sel.Map),
+                IsEntry = false,
+                Consumed = r.Idx - before,
+                Detail = r.Detail,
+            });
+            s = r.S;
+            idx = r.Idx;
+
+            int? sup = _data.FloorSupply(sel.Type, sel.Map, model);
+            if (sup is null) { exitFloor = fl; break; }
+            acc += sup.Value;
+            exitFloor = fl;
+            if (acc >= q) break;
+            if (fl >= hardCap)
+            {
+                infeasible = $"Q={q} 超出后置层 {bossFloor + 1}..{hardCap}F 供给上界";
+                break;
+            }
+            fl += 1;
+        }
+        return (postFloors, exitFloor, s, idx, infeasible);
+    }
+
     private static int EntryScores(JsonElement d)
     {
         int s = 0;

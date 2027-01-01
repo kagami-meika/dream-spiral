@@ -162,42 +162,50 @@ public sealed class GameData
                 double genTotal = 0.0;
                 foreach (var prop in doc.RootElement.EnumerateObject())
                 {
-                    var el = prop.Value;
-                    int id = el.TryGetProperty("id", out var idEl) ? idEl.GetInt32() : int.Parse(prop.Name);
-                    string nameJa = el.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? $"id{id}" : $"id{id}";
-                    string rank = el.TryGetProperty("rank", out var rEl) ? rEl.GetString() ?? "R" : "R";
-                    int pool = el.TryGetProperty("pool", out var pEl) ? pEl.GetInt32() : 0;
-                    double bw = el.TryGetProperty("battle_w", out var bwEl) ? bwEl.GetDouble() : 0;
-                    double iw = el.TryGetProperty("item_w", out var iwEl) ? iwEl.GetDouble() : 0;
-                    string? chara = el.TryGetProperty("chara", out var cEl) && cEl.ValueKind == JsonValueKind.String
-                        ? cEl.GetString()?.Trim().TrimEnd('—', ' ')
-                        : null;
-                    bool unique = el.TryGetProperty("unique", out var uEl) && uEl.ValueKind == JsonValueKind.True;
-                    string eff = el.TryGetProperty("effect", out var eEl) && eEl.ValueKind == JsonValueKind.String
-                        ? eEl.GetString() ?? ""
-                        : "";
-                    string nameCn = cnMap.GetValueOrDefault(prop.Name, "");
-                    string effCn = effCnMap.GetValueOrDefault(prop.Name, "");
-
-                    Abilities[id] = new AbilityInfo
+                    try
                     {
-                        Id = id,
-                        NameJa = nameJa,
-                        NameCn = nameCn,
-                        Rank = rank,
-                        Pool = pool,
-                        BattleWeight = bw,
-                        ItemWeight = iw,
-                        Chara = string.IsNullOrWhiteSpace(chara) ? null : chara,
-                        IsUnique = unique,
-                        Effect = eff,
-                        EffectCn = effCn,
-                    };
+                        var el = prop.Value;
+                        if (el.ValueKind != JsonValueKind.Object) continue;
+                        int id = el.TryGetProperty("id", out var idEl) ? idEl.GetInt32() : int.Parse(prop.Name);
+                        string nameJa = el.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? $"id{id}" : $"id{id}";
+                        string rank = el.TryGetProperty("rank", out var rEl) ? rEl.GetString() ?? "R" : "R";
+                        int pool = el.TryGetProperty("pool", out var pEl) ? pEl.GetInt32() : 0;
+                        double bw = el.TryGetProperty("battle_w", out var bwEl) ? bwEl.GetDouble() : 0;
+                        double iw = el.TryGetProperty("item_w", out var iwEl) ? iwEl.GetDouble() : 0;
+                        string? chara = el.TryGetProperty("chara", out var cEl) && cEl.ValueKind == JsonValueKind.String
+                            ? cEl.GetString()?.Trim().TrimEnd('—', ' ')
+                            : null;
+                        bool unique = el.TryGetProperty("unique", out var uEl) && uEl.ValueKind == JsonValueKind.True;
+                        string eff = el.TryGetProperty("effect", out var eEl) && eEl.ValueKind == JsonValueKind.String
+                            ? eEl.GetString() ?? ""
+                            : "";
+                        string nameCn = cnMap.GetValueOrDefault(prop.Name, "");
+                        string effCn = effCnMap.GetValueOrDefault(prop.Name, "");
 
-                    if (!unique)
+                        Abilities[id] = new AbilityInfo
+                        {
+                            Id = id,
+                            NameJa = nameJa,
+                            NameCn = nameCn,
+                            Rank = rank,
+                            Pool = pool,
+                            BattleWeight = bw,
+                            ItemWeight = iw,
+                            Chara = string.IsNullOrWhiteSpace(chara) ? null : chara,
+                            IsUnique = unique,
+                            Effect = eff,
+                            EffectCn = effCn,
+                        };
+
+                        if (!unique)
+                        {
+                            GeneralWeights.Add((id, bw));
+                            genTotal += bw;
+                        }
+                    }
+                    catch (Exception ex)
                     {
-                        GeneralWeights.Add((id, bw));
-                        genTotal += bw;
+                        Warnings.Add($"latent_ability_map.json[{prop.Name}]: {ex.Message}");
                     }
                 }
                 GeneralWeights.Sort((a, b) => a.Id.CompareTo(b.Id));

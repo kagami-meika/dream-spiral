@@ -377,7 +377,7 @@ public partial class MainWindow : Window
             _syncingTurns = false;
         }
         if (_lastLiveSnapshot != null)
-            _tracker.Advisor.ObserveRest(_lastLiveSnapshot, _clearTurns);
+            _tracker.Advisor.ObserveRest(_lastLiveSnapshot, _clearTurns, _tracker.CurrentBossFloor());
         RefreshLiveHud();
     }
 
@@ -446,7 +446,6 @@ public partial class MainWindow : Window
             _cachedWsPath = newWs;
             _cachedMazePath = newMaze;
             _liveConsecutiveFailures = 0;
-            _lastLiveStamp = snap.Stamp;
             _miniWindow?.SetSyncStatus("已同步", "ok");
 
             if (_lastLiveSnapshot != null && LiveTrackerSession.IsCriticalTransition(_lastLiveSnapshot, snap, _clearTurns))
@@ -617,7 +616,7 @@ public partial class MainWindow : Window
             {
                 var (i18, i14) = SeedReader.ReadStreams(sp);
                 FullAnchor? fa = i18 != null ? _mp.ReadFullAnchor(i18.Path) : null;
-                if (i18 != null) SeedReader.SaveSeedLog(i18, i14, "v0.3.7");
+                if (i18 != null) SeedReader.SaveSeedLog(i18, i14);
                 string? wp = fa != null ? LiveSaveReader.ResolveSiblingPath(i18!.Path, fa.WsFile) : null;
                 string? mp = fa != null ? LiveSaveReader.ResolveSiblingPath(i18!.Path, fa.MazeFile) : null;
                 string? hp = i18 != null ? LiveSaveReader.ResolveHpPath(i18.Path) : null;
@@ -832,6 +831,8 @@ public partial class MainWindow : Window
         if (_isBusy) return;
         string quota = TxtArQuota.Text.Trim();
         bool hasQuota = !string.IsNullOrEmpty(quota);
+        if (hasQuota && RouteEngine.ParseQuotaItems(quota).Count == 0)
+        { SetArStatus("配额格式无效，请检查输入", "err"); return; }
         int targetN = 1;
         if (!hasQuota)
         {
@@ -845,8 +846,8 @@ public partial class MainWindow : Window
         if (!double.TryParse(TxtArNodes.Text.Trim(), out double nodesWan) || nodesWan < 0)
         { SetArStatus("精搜搜索数必须为 ≥ 0 的数字", "err"); return; }
         bool useMap = ChkArMapConstraint.IsChecked == true;
-        int preNodeBudget = preNodesWan > 0 ? Math.Max(1000, (int)(preNodesWan * 10000)) : 0;
-        int nodeBudget = nodesWan > 0 ? Math.Max(1000, (int)(nodesWan * 10000)) : 0;
+        int preNodeBudget = preNodesWan > 0 ? (int)Math.Clamp(preNodesWan * 10000.0, 1000.0, 500_000_000.0) : 0;
+        int nodeBudget = nodesWan > 0 ? (int)Math.Clamp(nodesWan * 10000.0, 1000.0, 500_000_000.0) : 0;
         if (useMap && preNodeBudget == 0 && nodeBudget == 0)
         { SetArStatus("预筛搜索数与精搜搜索数不能同时为 0", "err"); return; }
         if (!useMap && nodeBudget == 0)
@@ -892,21 +893,24 @@ public partial class MainWindow : Window
         {
             if (pending.IsEmpty) return;
             int minChanged = int.MaxValue;
-            while (pending.TryDequeue(out var pl))
+            using (System.Windows.Data.CollectionViewSource.GetDefaultView(_arPlanRows).DeferRefresh())
             {
-                int targets = CountPlanTargets(pl, activeFilterItems);
-                var row = new ArPlanRow
+                while (pending.TryDequeue(out var pl))
                 {
-                    RouteSummary = FormatSegsSummary(pl.Segs),
-                    Rounds = pl.Segs.Count,
-                    Fields = pl.Fields,
-                    Cost = pl.Cost,
-                    TargetCount = targets,
-                    Record = pl,
-                };
-                int pos = FindInsertPos(_arPlanRows, pl);
-                _arPlanRows.Insert(pos, row);
-                if (pos < minChanged) minChanged = pos;
+                    int targets = CountPlanTargets(pl, activeFilterItems);
+                    var row = new ArPlanRow
+                    {
+                        RouteSummary = FormatSegsSummary(pl.Segs),
+                        Rounds = pl.Segs.Count,
+                        Fields = pl.Fields,
+                        Cost = pl.Cost,
+                        TargetCount = targets,
+                        Record = pl,
+                    };
+                    int pos = FindInsertPos(_arPlanRows, pl);
+                    _arPlanRows.Insert(pos, row);
+                    if (pos < minChanged) minChanged = pos;
+                }
             }
             if (minChanged < _arPlanRows.Count)
             {

@@ -447,7 +447,7 @@ public sealed class LiveTrackerSession
     private static string PlanKey(AutoPlanRecord plan) =>
         string.Join(";", plan.Segs.Select(s => $"{s.M}:{s.P}:{s.Q}"));
 
-    private int CurrentBossFloor()
+    public int CurrentBossFloor()
     {
         if (Plan != null && RoundIndex >= 0 && RoundIndex < Plan.MapMeta.Count)
             return Plan.MapMeta[RoundIndex].Floors.FirstOrDefault(f => f.Type == "Boss")?.Floor ?? 55;
