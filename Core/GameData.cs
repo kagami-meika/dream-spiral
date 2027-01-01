@@ -486,4 +486,11 @@ public sealed class GameData
             return gSup.Value;
         return null;
     }
+
+    public int? FloorSupply(string ftype, string? mapLabel, EncounterModel? model = null)
+    {
+        if (NormType(ftype) == "MonsterHouse")
+            return (!string.IsNullOrEmpty(mapLabel) && WalkData.TryGetValue(mapLabel, out var wl)) ? wl.NSymbols : null;
+        return FloorSupply(ftype, model);
+    }
 }

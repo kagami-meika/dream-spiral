@@ -9,13 +9,13 @@
     <RootNamespace>DreamSpiral</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>0.3.6</Version>
+    <Version>0.3.7</Version>
     <AssemblyTitle>梦幻螺旋路线搜索器</AssemblyTitle>
     <Product>梦幻螺旋 · 路线搜索器</Product>
     <Authors>kagami-meika</Authors>
     <Company>DreamSpiral Open Source</Company>
     <Copyright>GPL-3.0</Copyright>
-    <Description>梦幻螺旋路线搜索器 v0.3.6 — 分岔实际图长选支、最优性标记与 UI 优化</Description>
+    <Description>梦幻螺旋路线搜索器 v0.3.7 — 怪屋供给/Boss明雷/暗雷步距修复与 A* 启发式加速</Description>
     <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <Optimize>true</Optimize>

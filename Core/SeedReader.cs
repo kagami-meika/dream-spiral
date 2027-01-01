@@ -104,9 +104,9 @@ public static class SeedReader
                 raw = ms.ToArray();
                 break;
             }
-            catch
+            catch (IOException)
             {
-                Thread.Sleep(200);
+                if (attempt < 3) Thread.Sleep(200);
             }
         }
         if (raw == null)

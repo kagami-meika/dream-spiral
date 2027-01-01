@@ -448,7 +448,7 @@ public sealed class MapPredictor
                         ? PredictEntry51(s, idx, includeDetail)
                         : PredictFloor(s, idx, fl, ForkRateDefault, fl - 1, forkPolicy, null, includeDetail);
                     Emit(fl, before, r, isEntry: fl == 51);
-                    int? sup = _data.FloorSupply(floors[^1].Type, model);
+                    int? sup = _data.FloorSupply(floors[^1].Type, floors[^1].Map, model);
                     if (sup is null) { exitFloor = fl; break; }
                     total += sup.Value;
                     if (total >= p) { exitFloor = fl; break; }
@@ -481,7 +481,7 @@ public sealed class MapPredictor
                 });
                 int fl = curFloor;
                 int total = 0;
-                int? sup0 = _data.FloorSupply(tCur, model);
+                int? sup0 = _data.FloorSupply(tCur, curMap, model);
                 if (sup0 is null)
                 {
                     exitFloor = fl;
@@ -496,7 +496,7 @@ public sealed class MapPredictor
                         int before = idx;
                         var r = PredictFloor(s, idx, fl, ForkRateDefault, fl - 1, forkPolicy, null, includeDetail);
                         Emit(fl, before, r);
-                        int? sup = _data.FloorSupply(floors[^1].Type, model);
+                        int? sup = _data.FloorSupply(floors[^1].Type, floors[^1].Map, model);
                         if (sup is null) { exitFloor = fl; break; }
                         total += sup.Value;
                         if (total >= p) { exitFloor = fl; break; }
@@ -558,7 +558,7 @@ public sealed class MapPredictor
             bool preInf = false;
             foreach (var f in floors)
             {
-                int? sup = _data.FloorSupply(f.Type, model);
+                int? sup = _data.FloorSupply(f.Type, f.Map, model);
                 if (sup is null) { preInf = true; break; }
                 preTotal += sup.Value;
             }
@@ -569,7 +569,7 @@ public sealed class MapPredictor
                 Emit(fl, before, r);
                 if (!preInf)
                 {
-                    int? sup = _data.FloorSupply(floors[^1].Type, model);
+                    int? sup = _data.FloorSupply(floors[^1].Type, floors[^1].Map, model);
                     if (sup is null) preInf = true;
                     else preTotal += sup.Value;
                 }
@@ -608,7 +608,7 @@ public sealed class MapPredictor
                     int before = idx;
                     var r = PredictFloor(s, idx, fl, ForkRateDefault, fl - 1, forkPolicy, null, includeDetail);
                     Emit(fl, before, r);
-                    int? sup = _data.FloorSupply(floors[^1].Type, model);
+                    int? sup = _data.FloorSupply(floors[^1].Type, floors[^1].Map, model);
                     if (sup is null) { exitFloor = fl; break; }
                     acc += sup.Value;
                     exitFloor = fl;

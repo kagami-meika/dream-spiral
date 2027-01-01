@@ -284,15 +284,15 @@ public sealed class BossEnergyAdvisor
         _usedRest = false;
     }
 
-    public static int Fights(FullAnchor a, int wins = 0)
+    public static int Fights(FullAnchor a, int wins = 0, int bossFloor = 55)
     {
         int sc = a.Sc ?? 0;
-        bool bossCleared = a.InMaze && (a.FieldNum >= 56 || (a.FieldNum == 55 && wins > 0));
+        bool bossCleared = a.InMaze && (a.FieldNum > bossFloor || (a.FieldNum == bossFloor && wins > 0));
         if (bossCleared && sc > 0) sc--;
         return (a.Rc ?? 0) + sc;
     }
 
-    public static bool IsPostBoss(FullAnchor a) => a.InMaze && a.FieldNum >= 56;
+    public static bool IsPostBoss(FullAnchor a, int bossFloor = 55) => a.InMaze && a.FieldNum > bossFloor;
 
     public static int EnergyCostPerBattle(int turns)
     {
@@ -318,8 +318,8 @@ public sealed class BossEnergyAdvisor
         return energyBattles + hpBattles;
     }
 
-    public static int RemainingHardCap(FullAnchor a, int wins, int energy, int hpPermille, int turns) =>
-        Math.Min(Math.Max(0, 20 - Fights(a, wins)), VitalBattles(a.InMaze, energy, hpPermille, turns));
+    public static int RemainingHardCap(FullAnchor a, int wins, int energy, int hpPermille, int turns, int bossFloor = 55) =>
+        Math.Min(Math.Max(0, 20 - Fights(a, wins, bossFloor)), VitalBattles(a.InMaze, energy, hpPermille, turns));
 
     public static bool ShouldSaveRestForLater(int energy, int turns)
     {
@@ -327,7 +327,7 @@ public sealed class BossEnergyAdvisor
         return t == 1 && energy > 0 && energy <= 7 && Math.Max(0, energy + 5 - 7) == 0;
     }
 
-    public void ObserveRest(LiveSnapshot snap, int turns)
+    public void ObserveRest(LiveSnapshot snap, int turns, int bossFloor = 55)
     {
         if (!snap.Anchor.InMaze)
         {
@@ -342,7 +342,7 @@ public sealed class BossEnergyAdvisor
             _usedRest = false;
         }
 
-        if (snap.Anchor.FieldNum == 55 && snap.Energy >= 0)
+        if (snap.Anchor.FieldNum == bossFloor && snap.Energy >= 0)
         {
             if (_lastBossEnergy >= 0 && snap.Energy > _lastBossEnergy)
                 _usedRest = true;
@@ -352,29 +352,30 @@ public sealed class BossEnergyAdvisor
         }
     }
 
-    public BossTip? EvaluateBossTip(LiveSnapshot snap, int plannedPostQ, int turns)
+    public BossTip? EvaluateBossTip(LiveSnapshot snap, int plannedPostQ, int turns, int bossFloor = 55)
     {
-        if (!snap.Anchor.InMaze || snap.Anchor.FieldNum != 55) return null;
+        if (!snap.Anchor.InMaze || snap.Anchor.FieldNum != bossFloor) return null;
         int en = snap.Energy;
+        int postFloor = bossFloor + 1;
 
         if (snap.Wins == 0)
         {
             if (en >= 0 && !_usedRest && (_savedRest || ShouldSaveRestForLater(en, turns)))
             {
                 return new BossTip(
-                    $"55F 剩 {en} 点能量：先打首领，别先补 +5",
+                    $"{bossFloor}F 剩 {en} 点能量：先打首领，别先补 +5",
                     "当前 1T 清场先吃 +5 会被首领战直接耗光；留着休息点，打完要继续推进时再补。",
                     "warn");
             }
             if (en >= 0 && plannedPostQ > 0)
             {
                 return new BossTip(
-                    $"55F 首领层（能量 {en}）：换主力队打 BOSS",
+                    $"{bossFloor}F 首领层（能量 {en}）：换主力队打 BOSS",
                     $"打完首领后还需推进 {plannedPostQ} 战，可根据能量决定是否吃 +5 休息点。",
                     "info");
             }
             return new BossTip(
-                "55F 首领层：换主力队打 BOSS",
+                $"{bossFloor}F 首领层：换主力队打 BOSS",
                 "本轮首领后无后续场次，打完直接撤退。",
                 "info");
         }
@@ -385,17 +386,17 @@ public sealed class BossEnergyAdvisor
                 if (_usedRest)
                 {
                     return new BossTip(
-                        "55F 首领已击破（已吃 +5）",
-                        $"继续前往 56F+ 完成剩余 {plannedPostQ} 战。",
+                        $"{bossFloor}F 首领已击破（已吃 +5）",
+                        $"继续前往 {postFloor}F+ 完成剩余 {plannedPostQ} 战。",
                         "ok");
                 }
                 return new BossTip(
-                    "55F 首领已击破：现在补 +5 再继续",
-                    $"本轮后置还需 {plannedPostQ} 战，补完休息点再进 56F。",
+                    $"{bossFloor}F 首领已击破：现在补 +5 再继续",
+                    $"本轮后置还需 {plannedPostQ} 战，补完休息点再进 {postFloor}F。",
                     "warn");
             }
             return new BossTip(
-                "55F 首领已击破：本轮到此结束，可撤退",
+                $"{bossFloor}F 首领已击破：本轮到此结束，可撤退",
                 "核对掉落后即可退出迷宫，进入下一轮。",
                 "ok");
         }
@@ -431,8 +432,10 @@ public sealed class BossEnergyAdvisor
 
 public sealed class LiveTrackerSession
 {
-    private sealed record PlanProgress(int RoundIndex, int BaseFights, int OriginFloor);
+    private sealed record PlanProgress(int RoundIndex, int BaseFights, int OriginFloor, int InitBaseFights, int InitOriginFloor);
     private readonly Dictionary<string, PlanProgress> _planProgress = new(StringComparer.Ordinal);
+    private int _initRound0BaseFights;
+    private int _initRound0OriginFloor;
 
     public AutoPlanRecord? Plan { get; private set; }
     public int RoundIndex { get; private set; }
@@ -444,10 +447,17 @@ public sealed class LiveTrackerSession
     private static string PlanKey(AutoPlanRecord plan) =>
         string.Join(";", plan.Segs.Select(s => $"{s.M}:{s.P}:{s.Q}"));
 
+    private int CurrentBossFloor()
+    {
+        if (Plan != null && RoundIndex >= 0 && RoundIndex < Plan.MapMeta.Count)
+            return Plan.MapMeta[RoundIndex].Floors.FirstOrDefault(f => f.Type == "Boss")?.Floor ?? 55;
+        return 55;
+    }
+
     private void SaveCurrentProgress()
     {
         if (Plan != null && Plan.Segs.Count > 0)
-            _planProgress[PlanKey(Plan)] = new PlanProgress(RoundIndex, RoundBaseFights, RoundOriginFloor);
+            _planProgress[PlanKey(Plan)] = new PlanProgress(RoundIndex, RoundBaseFights, RoundOriginFloor, _initRound0BaseFights, _initRound0OriginFloor);
     }
 
     public void AttachPlan(AutoPlanRecord? plan, LiveSnapshot? planAnchor, bool planStartedInMaze, int turns = 1)
@@ -459,6 +469,8 @@ public sealed class LiveTrackerSession
             RoundIndex = 0;
             RoundBaseFights = 0;
             RoundOriginFloor = 0;
+            _initRound0BaseFights = 0;
+            _initRound0OriginFloor = 0;
             Advisor.Reset();
             return;
         }
@@ -471,13 +483,16 @@ public sealed class LiveTrackerSession
             RoundIndex = Math.Clamp(saved.RoundIndex, 0, plan.Segs.Count);
             RoundBaseFights = saved.BaseFights;
             RoundOriginFloor = saved.OriginFloor;
+            _initRound0BaseFights = saved.InitBaseFights;
+            _initRound0OriginFloor = saved.InitOriginFloor;
         }
         else
         {
             RoundIndex = 0;
+            int bf0 = (plan.MapMeta.Count > 0 ? plan.MapMeta[0].Floors.FirstOrDefault(f => f.Type == "Boss")?.Floor : null) ?? 55;
             if (planStartedInMaze && planAnchor is { Anchor.InMaze: true })
             {
-                RoundBaseFights = BossEnergyAdvisor.Fights(planAnchor.Anchor, planAnchor.Wins);
+                RoundBaseFights = BossEnergyAdvisor.Fights(planAnchor.Anchor, planAnchor.Wins, bf0);
                 RoundOriginFloor = planAnchor.Anchor.FieldNum;
             }
             else
@@ -485,12 +500,15 @@ public sealed class LiveTrackerSession
                 RoundBaseFights = 0;
                 RoundOriginFloor = 0;
             }
+            _initRound0BaseFights = RoundBaseFights;
+            _initRound0OriginFloor = RoundOriginFloor;
             SaveCurrentProgress();
         }
 
+        int curBf = CurrentBossFloor();
         Advisor.Reset();
-        if (LastSnapshot != null) Advisor.ObserveRest(LastSnapshot, turns);
-        else if (planAnchor != null) Advisor.ObserveRest(planAnchor, turns);
+        if (LastSnapshot != null) Advisor.ObserveRest(LastSnapshot, turns, curBf);
+        else if (planAnchor != null) Advisor.ObserveRest(planAnchor, turns, curBf);
     }
 
     public void StepRound(int delta, LiveSnapshot? current, int turns = 1)
@@ -500,11 +518,19 @@ public sealed class LiveTrackerSession
         if (next != RoundIndex)
         {
             RoundIndex = next;
-            RoundBaseFights = 0;
-            RoundOriginFloor = 0;
+            if (next == 0)
+            {
+                RoundBaseFights = _initRound0BaseFights;
+                RoundOriginFloor = _initRound0OriginFloor;
+            }
+            else
+            {
+                RoundBaseFights = 0;
+                RoundOriginFloor = 0;
+            }
             SaveCurrentProgress();
             Advisor.Reset();
-            if (current != null) Advisor.ObserveRest(current, turns);
+            if (current != null) Advisor.ObserveRest(current, turns, CurrentBossFloor());
         }
     }
 
@@ -543,7 +569,7 @@ public sealed class LiveTrackerSession
             Advisor.Reset();
         }
         LastSnapshot = fresh;
-        Advisor.ObserveRest(fresh, turns);
+        Advisor.ObserveRest(fresh, turns, CurrentBossFloor());
     }
 
     public static string? DetectDrift(int baseFights, int originFloor, LiveSnapshot now, SegmentMapMeta? meta, SegSpec seg)
@@ -569,14 +595,14 @@ public sealed class LiveTrackerSession
             }
         }
 
-        int deltaFights = BossEnergyAdvisor.Fights(now.Anchor, now.Wins) - baseFights;
+        int bossFloor = meta?.Floors.FirstOrDefault(f => f.Type == "Boss")?.Floor ?? 55;
+        int deltaFights = BossEnergyAdvisor.Fights(now.Anchor, now.Wins, bossFloor) - baseFights;
         int totalMobs = seg.P + Math.Max(0, seg.Q);
 
         if (deltaFights < 0)
             return "战斗计数异常回退，请重新读档";
         if (deltaFights > totalMobs)
             return $"道中场次超出：已打 {deltaFights} 战，方案上限 {totalMobs} 战";
-        int bossFloor = meta?.Floors.FirstOrDefault(f => f.Type == "Boss")?.Floor ?? 55;
         if (seg.Q >= 0 && now.Anchor.FieldNum >= bossFloor && deltaFights < seg.P)
             return $"已到 {now.Anchor.FieldNum}F 但道中不足：{deltaFights}/{seg.P} 战";
 
@@ -597,8 +623,9 @@ public sealed class LiveTrackerSession
         }
 
         var a = snap.Anchor;
+        int curBossFloor = CurrentBossFloor();
         int vital = BossEnergyAdvisor.VitalBattles(a.InMaze, snap.Energy, snap.MinHpPermille, turns);
-        int hardCap = BossEnergyAdvisor.RemainingHardCap(a, snap.Wins, snap.Energy, snap.MinHpPermille, turns);
+        int hardCap = BossEnergyAdvisor.RemainingHardCap(a, snap.Wins, snap.Energy, snap.MinHpPermille, turns, curBossFloor);
         string floorTxt = a.InMaze ? $"{a.FieldNum}F（迷宫内）" : $"{(a.FieldNum > 0 ? a.FieldNum : 51)}F（迷宫外）";
         string rateTxt = a.InMaze && snap.Rate > 0 ? $" · {snap.Rate}x" : "";
         string encTxt = a.EncDist.HasValue
@@ -659,7 +686,8 @@ public sealed class LiveTrackerSession
         string segSummary = seg.Q == -1 ? $"道中 {seg.P} 战撤退" : (seg.Q > 0 ? $"道中 {seg.P} → BOSS → 后置 {seg.Q}" : $"道中 {seg.P} → BOSS");
         string roundTitle = $"第 {RoundIndex + 1}/{Plan.Segs.Count} 轮 · {seg.M}x · {segSummary}";
 
-        int curFights = a.InMaze ? BossEnergyAdvisor.Fights(a, snap.Wins) : 0;
+        int segBossFloor = meta?.Floors.FirstOrDefault(f => f.Type == "Boss")?.Floor ?? 55;
+        int curFights = a.InMaze ? BossEnergyAdvisor.Fights(a, snap.Wins, segBossFloor) : 0;
         int deltaFights = Math.Max(0, curFights - RoundBaseFights);
 
         string remainingHeadline;
@@ -713,10 +741,13 @@ public sealed class LiveTrackerSession
             foreach (var f in meta.Floors)
             {
                 if (f.Type == "Boss") break;
+                if (a.InMaze && f.Floor < a.FieldNum) continue;
                 preFl.Add(f);
             }
             var (aEff, bEff) = EncounterBudget.RangeParams(data.Model, ["Normal"]);
-            var plan2d = engine.ComputeFloorBattlePlan(preFl, seg.P, aEff, bEff, a.InMaze ? a.EncDist : null);
+            double? remEnc = (a.InMaze && a.NextEnc.HasValue && a.EncDist.HasValue) ? Math.Max(0.0, a.NextEnc.Value - a.EncDist.Value) : null;
+            int remP = a.InMaze ? Math.Max(0, seg.P - deltaFights) : seg.P;
+            var plan2d = engine.ComputeFloorBattlePlan(preFl, remP, aEff, bEff, remEnc);
             int targetFloor = a.InMaze ? a.FieldNum : 51;
             var curFi = meta.Floors.FirstOrDefault(f => f.Floor == targetFloor);
             if (curFi != null)
@@ -727,12 +758,11 @@ public sealed class LiveTrackerSession
                 nextHint = "下层 " + DescribeFloor(nextFi, meta, seg, plan2d, engine, data, lang);
         }
 
-        int hudBossFloor = meta?.Floors.FirstOrDefault(f => f.Type == "Boss")?.Floor ?? 55;
-        bool curBossDone = a.InMaze && seg.Q >= 0 && (a.FieldNum > hudBossFloor || (a.FieldNum == hudBossFloor && snap.Wins > 0));
+        bool curBossDone = a.InMaze && seg.Q >= 0 && (a.FieldNum > segBossFloor || (a.FieldNum == segBossFloor && snap.Wins > 0));
         var nextDrops = FindNextDrops(Plan, RoundIndex + 1, a.InMaze, deltaFights, seg.P, curBossDone, engine, lang, showLowRarity);
 
         string? drift = DetectDrift(RoundBaseFights, RoundOriginFloor, snap, meta, seg);
-        BossTip? bossTip = seg.Q >= 0 ? Advisor.EvaluateBossTip(snap, Math.Max(0, seg.Q), turns) : null;
+        BossTip? bossTip = seg.Q >= 0 ? Advisor.EvaluateBossTip(snap, Math.Max(0, seg.Q), turns, segBossFloor) : null;
         LiveNotice? alert = drift != null
             ? new LiveNotice(drift, "err")
             : BossEnergyAdvisor.EvaluateLastBattleNotice(snap, remainingPlanned, nextIsBoss, vital);
@@ -897,9 +927,10 @@ public sealed class LiveTrackerSession
             parts.Add(forkTxt);
         }
 
+        int bossFloor = meta.Floors.FirstOrDefault(x => x.Type == "Boss")?.Floor ?? 55;
         if (norm == "Boss")
         {
-            parts.Add(seg.Q > 0 ? "打 BOSS 后继续 56F+" : "打 BOSS 后撤退");
+            parts.Add(seg.Q > 0 ? $"打 BOSS 后继续 {bossFloor + 1}F+" : "打 BOSS 后撤退");
         }
         else if (norm == "MonsterHouse")
         {
@@ -913,7 +944,7 @@ public sealed class LiveTrackerSession
                 parts.Add($"上限 {cap} 战({capKind})");
             if (plan.TopupFloor == f.Floor && plan.TopupN > 0)
                 parts.Add($"本层绕路补约 {plan.TopupN} 战");
-            if (f.Floor >= 56 && seg.Q > 0)
+            if (f.Floor > bossFloor && seg.Q > 0)
                 parts.Add($"BOSS 后补足 {seg.Q} 战");
             if (parts.Count == 0)
                 parts.Add("正常推进");

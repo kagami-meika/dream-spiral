@@ -22,7 +22,7 @@ public readonly record struct RngState(uint X, uint Y, uint Z, uint W)
         uint r = unchecked((uint)(max - min));
         if (r <= 1) return min;
         uint step = (0xFFFFFFFEu / r) + 1u;
-        return min + (int)(unchecked(wi - 1u) / step);
+        return min + Math.Min((int)(unchecked(wi - 1u) / step), (int)r - 1);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

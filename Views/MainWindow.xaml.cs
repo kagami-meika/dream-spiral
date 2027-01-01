@@ -617,7 +617,7 @@ public partial class MainWindow : Window
             {
                 var (i18, i14) = SeedReader.ReadStreams(sp);
                 FullAnchor? fa = i18 != null ? _mp.ReadFullAnchor(i18.Path) : null;
-                if (i18 != null) SeedReader.SaveSeedLog(i18, i14, "v0.3.6");
+                if (i18 != null) SeedReader.SaveSeedLog(i18, i14, "v0.3.7");
                 string? wp = fa != null ? LiveSaveReader.ResolveSiblingPath(i18!.Path, fa.WsFile) : null;
                 string? mp = fa != null ? LiveSaveReader.ResolveSiblingPath(i18!.Path, fa.MazeFile) : null;
                 string? hp = i18 != null ? LiveSaveReader.ResolveHpPath(i18.Path) : null;
@@ -1211,7 +1211,8 @@ public partial class MainWindow : Window
 
         var (aEff, bEff) = EncounterBudget.RangeParams(_data.Model, ["Normal"]);
         int anchorFloor = _arResult?.AnchorFloor ?? (RbArIn.IsChecked == true && _lastAnchor is { InMaze: true } ? _lastAnchor.FieldNum : 0);
-        double? enc0 = anchorFloor > 0 ? (_arPlanAnchorSnapshot?.Anchor.EncDist ?? _lastAnchor?.EncDist) : null;
+        var encAnchor = _arPlanAnchorSnapshot?.Anchor ?? _lastAnchor;
+        double? enc0 = (anchorFloor > 0 && encAnchor is { NextEnc: double ne, EncDist: double ed }) ? Math.Max(0.0, ne - ed) : null;
 
         for (int i = 0; i < pl.Segs.Count; i++)
         {

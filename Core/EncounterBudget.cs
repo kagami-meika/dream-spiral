@@ -49,7 +49,7 @@ public sealed class EncounterBudget
     public static (double A, double B) RangeParams(EncounterModel model, IEnumerable<string> types)
     {
         var rng = model.Ranges;
-        if (model.UniformRange || !rng.ContainsKey("Normal"))
+        if (model.UniformRange)
         {
             if (rng.TryGetValue("Normal", out var ab)) return ab;
             return (100.0, 150.0);
@@ -115,9 +115,7 @@ public sealed class EncounterBudget
         int supSum = 0;
         foreach (var f in floors)
         {
-            int? s = f.Type == "MonsterHouse"
-                ? (_data.WalkData.TryGetValue(f.Map, out var wl) ? wl.NSymbols : null)
-                : _data.FloorSupply(f.Type, model);
+            int? s = _data.FloorSupply(f.Type, f.Map, model);
             if (s is null) { hasUnlimited = true; break; }
             supSum += s.Value;
         }
