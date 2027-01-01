@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 
 namespace DreamSpiral.Core;
@@ -543,34 +544,23 @@ public sealed class RouteEngine
             Got >= v.Got && Fpts >= v.Fpts && QuotaDominates(Fmk, v.Fmk, qCount) && Cost <= v.Cost && Idx >= v.Idx;
     }
 
-    private readonly record struct ArHeapKey(int F2, int Flb2, int Cost, int Fields, int CurIdx, int CurI14, int CurFloor, int Cnt) : IComparable<ArHeapKey>
+    private sealed class ArWorkerScratch(int segMax)
     {
-        public int CompareTo(ArHeapKey o)
-        {
-            int c = F2.CompareTo(o.F2); if (c != 0) return c;
-            c = Flb2.CompareTo(o.Flb2); if (c != 0) return c;
-            c = Cost.CompareTo(o.Cost); if (c != 0) return c;
-            c = Fields.CompareTo(o.Fields); if (c != 0) return c;
-            c = CurIdx.CompareTo(o.CurIdx); if (c != 0) return c;
-            c = CurI14.CompareTo(o.CurI14); if (c != 0) return c;
-            c = CurFloor.CompareTo(o.CurFloor); if (c != 0) return c;
-            return Cnt.CompareTo(o.Cnt);
-        }
+        public readonly SimState[] PreState = new SimState[segMax + 2];
+        public readonly SimState[] PostState = new SimState[segMax + 2];
+        public readonly int[] PostQ = new int[segMax + 2];
+        public readonly MapCheckResult[] BossQCache = new MapCheckResult[segMax + 2];
+        public readonly int[] BossQGen = new int[segMax + 2];
+        public readonly MapCheckResult[] ExitPCache = new MapCheckResult[segMax + 2];
+        public readonly int[] ExitPGen = new int[segMax + 2];
+        public int McGen;
     }
 
-    private readonly record struct ApHeapKey(int F2, int Flb2, int Cost, int Fields, int CurIdx, int Got, int Fpts, ulong Fmk) : IComparable<ApHeapKey>
+    private sealed class ApWorkerScratch(int segMax)
     {
-        public int CompareTo(ApHeapKey o)
-        {
-            int c = F2.CompareTo(o.F2); if (c != 0) return c;
-            c = Flb2.CompareTo(o.Flb2); if (c != 0) return c;
-            c = Cost.CompareTo(o.Cost); if (c != 0) return c;
-            c = Fields.CompareTo(o.Fields); if (c != 0) return c;
-            c = CurIdx.CompareTo(o.CurIdx); if (c != 0) return c;
-            c = Got.CompareTo(o.Got); if (c != 0) return c;
-            c = Fpts.CompareTo(o.Fpts); if (c != 0) return c;
-            return Fmk.CompareTo(o.Fmk);
-        }
+        public readonly SimState[] PreState = new SimState[segMax + 2];
+        public readonly SimState[] PostState = new SimState[segMax + 2];
+        public readonly int[] PostQ = new int[segMax + 2];
     }
 
     private sealed record SegLink(SegSpec Seg, SegLink? Prev, int Count)
@@ -612,11 +602,11 @@ public sealed class RouteEngine
 
     private struct StepEntryQuota
     {
+        public ulong Fmk;
         public int NextIdx;
         public byte Got;
         public byte Flt;
         public byte Flags; // bit 0: valid, bit 1: oob
-        public ulong Fmk;
     }
 
     private sealed class RoundStepCache
@@ -648,6 +638,26 @@ public sealed class RouteEngine
             else _compactTables = new StepEntryCompact[10][];
         }
 
+        public void EnsureSlots(IEnumerable<int> mults)
+        {
+            foreach (int mult in mults)
+            {
+                if (mult < 1 || mult > 5) continue;
+                int s0 = (mult - 1) * 2;
+                int s1 = s0 + 1;
+                if (_quotaReqs != null)
+                {
+                    _quotaTables![s0] ??= new StepEntryQuota[_n1 + 1];
+                    _quotaTables[s1] ??= new StepEntryQuota[_n1 + 1];
+                }
+                else
+                {
+                    _compactTables![s0] ??= new StepEntryCompact[_n1 + 1];
+                    _compactTables[s1] ??= new StepEntryCompact[_n1 + 1];
+                }
+            }
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public SimState Advance(SimState prev, int mult, bool isBoss)
         {
@@ -659,43 +669,38 @@ public sealed class RouteEngine
             int slot = (mult - 1) * 2 + (isBoss ? 1 : 0);
             if (_quotaReqs != null)
             {
-                var arr = _quotaTables![slot];
-                if (arr == null)
-                {
-                    arr = new StepEntryQuota[_n1 + 1];
-                    _quotaTables[slot] = arr;
-                }
+                var arr = _quotaTables![slot] ?? (_quotaTables[slot] = new StepEntryQuota[_n1 + 1]);
                 ref var e = ref arr[off];
-                if ((e.Flags & 1) == 0)
+                byte flags = Volatile.Read(ref e.Flags);
+                if ((flags & 1) == 0)
                 {
                     var delta = _owner.StepRound(new SimState(prev.Idx, 0, 0, 0, false), 6 * mult, isBoss ? 500 : 100, _vv, _maskA, _n1, _baseIdx, _useWhitelist, _quotaReqs);
+                    e.Fmk = delta.Fmk;
                     e.NextIdx = delta.Idx;
                     e.Got = (byte)Math.Min(delta.Got, 255);
                     e.Flt = (byte)Math.Min(delta.Flt, 255);
-                    e.Fmk = delta.Fmk;
-                    e.Flags = (byte)(1 | (delta.HitEnd ? 2 : 0));
+                    Volatile.Write(ref e.Flags, (byte)(1 | (delta.HitEnd ? 2 : 0)));
+                    ulong fmkMiss = MergeQuota(prev.Fmk, delta.Fmk, _quotaReqs);
+                    return new SimState(delta.Idx, prev.Got + delta.Got, prev.Flt + delta.Flt, fmkMiss, delta.HitEnd);
                 }
                 ulong fmk2 = MergeQuota(prev.Fmk, e.Fmk, _quotaReqs);
-                return new SimState(e.NextIdx, prev.Got + e.Got, prev.Flt + e.Flt, fmk2, (e.Flags & 2) != 0);
+                return new SimState(e.NextIdx, prev.Got + e.Got, prev.Flt + e.Flt, fmk2, (flags & 2) != 0);
             }
             else
             {
-                var arr = _compactTables![slot];
-                if (arr == null)
-                {
-                    arr = new StepEntryCompact[_n1 + 1];
-                    _compactTables[slot] = arr;
-                }
+                var arr = _compactTables![slot] ?? (_compactTables[slot] = new StepEntryCompact[_n1 + 1]);
                 ref var e = ref arr[off];
-                if ((e.Flags & 1) == 0)
+                byte flags = Volatile.Read(ref e.Flags);
+                if ((flags & 1) == 0)
                 {
                     var delta = _owner.StepRound(new SimState(prev.Idx, 0, 0, 0, false), 6 * mult, isBoss ? 500 : 100, _vv, _maskA, _n1, _baseIdx, _useWhitelist, null);
                     e.NextIdx = delta.Idx;
                     e.Got = (byte)Math.Min(delta.Got, 255);
                     e.Flt = (byte)Math.Min(delta.Flt, 255);
-                    e.Flags = (byte)(1 | (delta.HitEnd ? 2 : 0));
+                    Volatile.Write(ref e.Flags, (byte)(1 | (delta.HitEnd ? 2 : 0)));
+                    return new SimState(delta.Idx, prev.Got + delta.Got, prev.Flt + delta.Flt, 0UL, delta.HitEnd);
                 }
-                return new SimState(e.NextIdx, prev.Got + e.Got, prev.Flt + e.Flt, 0UL, (e.Flags & 2) != 0);
+                return new SimState(e.NextIdx, prev.Got + e.Got, prev.Flt + e.Flt, 0UL, (flags & 2) != 0);
             }
         }
     }
@@ -827,8 +832,8 @@ public sealed class RouteEngine
             return new AutoRouteResult { Ok = false, Msg = $"当前生命石上限内仅找到 {pidxTarget.Count} 个{poolName}，不足目标 {targetN} 个 — 请加大生命石上限或调整条件", Gated = gated, ModelConfidence = model.Confidence };
         }
 
-        var bossMemo = new Dictionary<(int I14, int Q, int CurFloor), BossMapTemplate>();
-        var exitMemo = new Dictionary<(int I14, int P, int CurFloor), MapCheckResult>();
+        var bossMemo = new ConcurrentDictionary<(int I14, int Q, int CurFloor), BossMapTemplate>();
+        var exitMemo = new ConcurrentDictionary<(int I14, int P, int CurFloor), MapCheckResult>();
         int SymOfFloors(List<FloorInfo> fls)
         {
             int sum = 0;
@@ -927,7 +932,6 @@ public sealed class RouteEngine
 
         int segCapMax = segMax + 1;
         int minMult = mset[0];
-        int maxRate = 1;
         long bestRateNum = 1;
         long bestRateDen = 1;
         foreach (int m in mset)
@@ -942,7 +946,6 @@ public sealed class RouteEngine
                 if (cHit > mHit) mHit = cHit;
             }
             int rM = Math.Min(18 * m, dpr + 2 * mHit);
-            if (rM > maxRate) maxRate = rM;
             if (m == mset[0] || (long)rM * bestRateDen > bestRateNum * m)
             {
                 bestRateNum = rM;
@@ -981,7 +984,6 @@ public sealed class RouteEngine
             }
             return need;
         }
-        int HfFromNeed(int need) => need <= 0 ? 0 : (need + maxRate - 1) / maxRate;
         int HcFromNeed(int need) => need <= 0 ? 0 : (int)Math.Max(minMult, (need * bestRateDen + maxDrawsPerCostNum - 1) / maxDrawsPerCostNum);
 
         (int Cost, int Fields, List<SegSpec> Segs, int EndIdx)? best = null;
@@ -1178,16 +1180,20 @@ public sealed class RouteEngine
         }
 
         // Allocate Phase 2 search tables only after Phase 1 finishes to avoid double peak memory
-        var heap = new PriorityQueue<ArNode, ArHeapKey>();
-        int cnt = 0;
+        const int BatchSize = 256;
+        const int ParallelThreshold = 32;
+        var buckets = new List<ArNode>?[maxFields + 1];
+        var bucketHead = new int[maxFields + 1];
+        int curF = maxFields + 1;
         if (!cancelled && nodeBudget > 0)
         {
             int initNeed = NeedDraws(idx0, 0, 0);
-            int initHf = HfFromNeed(initNeed);
             int initHc = HcFromNeed(initNeed);
-            heap.Enqueue(
-                new ArNode(0, 0, idx0, idx14_0, startF, 0, 0, 0, null, s14_0),
-                new ArHeapKey(initHc, initHf, 0, 0, idx0, idx14_0, startF, cnt++));
+            if (initHc <= maxFields)
+            {
+                buckets[initHc] = [new ArNode(0, 0, idx0, idx14_0, startF, 0, 0, 0, null, s14_0)];
+                curF = initHc;
+            }
         }
 
         bool useFastDom = !quotaMode && targetN <= 32 && maxFields < ushort.MaxValue;
@@ -1207,65 +1213,10 @@ public sealed class RouteEngine
             : null;
 
         var stepCache = (!cancelled && nodeBudget > 0) ? new RoundStepCache(this, idx0, baseIdx, n1, vvAll, maskA, useWhitelist, quotaReqs) : null;
-        var preState = new SimState[segMax + 2];
-        var postState = new SimState[segMax + 2];
-        var postQ = new int[segMax + 2];
-        var bossQCache = new MapCheckResult[segMax + 2];
-        var bossQGen = new int[segMax + 2];
-        var exitPCache = new MapCheckResult[segMax + 2];
-        var exitPGen = new int[segMax + 2];
-        int mcGen = 0;
+        stepCache?.EnsureSlots(mset);
 
-        while (!cancelled && nodeBudget > 0 && heap.TryDequeue(out var node, out var hkey))
+        void ExpandArNode(ArNode node, int costLimit, ArWorkerScratch sc, List<(int F2, ArNode Node)> outList)
         {
-            if (ct.IsCancellationRequested) { cancelled = true; break; }
-            int f2 = hkey.F2;
-            if (best.HasValue && f2 > best.Value.Cost + margin)
-            {
-                exact = true;
-                break;
-            }
-            bool isGoal = quotaMode ? node.Fmk == quotaTarget : node.Got >= targetN;
-            if (isGoal)
-            {
-                var matSegs = SegLink.Materialize(node.Segs);
-                if (!emittedKeys.Add(SegKey(matSegs))) continue;
-                var planRec = BuildPlanRecord(node.Cost, matSegs);
-                foundPlans.Add(planRec);
-                if (!best.HasValue || (node.Cost < best.Value.Cost || (node.Cost == best.Value.Cost && node.CurIdx > best.Value.EndIdx)))
-                    best = (node.Cost, node.Fields, matSegs, node.CurIdx);
-                onPlanFound?.Invoke(planRec);
-                continue;
-            }
-            if (node.Cost >= maxFields) continue;
-            if (node.CurIdx > hiIdx) continue;
-
-            pops += 1;
-            if (pops > nodeBudget) { budgetExceeded = true; break; }
-            if (progress != null && (pops % 5000 == 0))
-                progress.Report(new SearchProgress("search", pops, best?.Cost, best?.EndIdx, node.Got, node.Fpts, fwN));
-
-            if (quotaMode)
-            {
-                bool feasible = true;
-                for (int k = 0; k < fwN; k++)
-                {
-                    int cur = (int)((node.Fmk >> (k * 4)) & 0xFUL);
-                    int rem = quotaReqs![k] - cur;
-                    if (rem > 0 && fwIdx[k].Count - BisectRight(fwIdx[k], node.CurIdx) < rem)
-                    {
-                        feasible = false;
-                        break;
-                    }
-                }
-                if (!feasible) continue;
-            }
-            else
-            {
-                int remCnt = pidxTarget.Count - BisectRight(pidxTarget, node.CurIdx);
-                if (remCnt < targetN - node.Got) continue;
-            }
-
             var opts = (firstOpts.Count > 0 && node.Segs == null) ? firstOpts : segOpts;
             int prevQ = node.Segs != null ? node.Segs.Seg.Q : int.MinValue;
             var bossBase = GetBossTemplate(node.CurI14, 0, node.CurFloor, node.CurS);
@@ -1273,39 +1224,38 @@ public sealed class RouteEngine
             int maxBossP = bossBase.ChainOk ? (bossBase.PreSupMax ?? segMax) : -1;
             int lastM = -1;
             int preComputed = 0;
-            mcGen++;
+            int mcGen = ++sc.McGen;
 
             foreach (var op in opts)
             {
                 if (prevQ != int.MinValue && !OkSeq(prevQ, op.Q)) continue;
                 int ncost = node.Cost + op.M;
-                if (ncost > maxFields) break;
-                if (best.HasValue && ncost > best.Value.Cost + margin) break;
+                if (ncost > costLimit) break;
                 if (op.Q >= 0 && (op.P < minBossP || op.P > maxBossP)) continue;
 
                 MapCheckResult mc;
                 if (op.Q == -1)
                 {
-                    if (op.P < exitPGen.Length && exitPGen[op.P] == mcGen)
+                    if (op.P < sc.ExitPGen.Length && sc.ExitPGen[op.P] == mcGen)
                     {
-                        mc = exitPCache[op.P];
+                        mc = sc.ExitPCache[op.P];
                     }
                     else
                     {
                         mc = MapCheck(node.CurI14, "exit_only", op.P, op.Q, node.CurFloor, node.CurS);
-                        if (op.P < exitPGen.Length) { exitPCache[op.P] = mc; exitPGen[op.P] = mcGen; }
+                        if (op.P < sc.ExitPGen.Length) { sc.ExitPCache[op.P] = mc; sc.ExitPGen[op.P] = mcGen; }
                     }
                 }
                 else
                 {
-                    if (op.Q < bossQGen.Length && bossQGen[op.Q] == mcGen)
+                    if (op.Q < sc.BossQGen.Length && sc.BossQGen[op.Q] == mcGen)
                     {
-                        mc = bossQCache[op.Q];
+                        mc = sc.BossQCache[op.Q];
                     }
                     else
                     {
                         mc = MapCheck(node.CurI14, "boss", op.P, op.Q, node.CurFloor, node.CurS);
-                        if (op.Q < bossQGen.Length) { bossQCache[op.Q] = mc; bossQGen[op.Q] = mcGen; }
+                        if (op.Q < sc.BossQGen.Length) { sc.BossQCache[op.Q] = mc; sc.BossQGen[op.Q] = mcGen; }
                     }
                 }
                 if (!mc.Ok) continue;
@@ -1314,42 +1264,42 @@ public sealed class RouteEngine
                 {
                     lastM = op.M;
                     preComputed = 0;
-                    preState[0] = new SimState(node.CurIdx, 0, 0, 0, false);
-                    Array.Fill(postQ, -1);
+                    sc.PreState[0] = new SimState(node.CurIdx, 0, 0, 0, false);
+                    Array.Fill(sc.PostQ, -1);
                 }
                 while (preComputed < op.P)
                 {
-                    preState[preComputed + 1] = stepCache!.Advance(preState[preComputed], op.M, false);
+                    sc.PreState[preComputed + 1] = stepCache!.Advance(sc.PreState[preComputed], op.M, false);
                     preComputed++;
                 }
                 SimState simRes;
                 if (op.Q == -1)
                 {
-                    simRes = preState[op.P];
+                    simRes = sc.PreState[op.P];
                 }
                 else
                 {
-                    if (postQ[op.P] == -1)
+                    if (sc.PostQ[op.P] == -1)
                     {
-                        postState[op.P] = stepCache!.Advance(preState[op.P], op.M, true);
-                        postQ[op.P] = 0;
+                        sc.PostState[op.P] = stepCache!.Advance(sc.PreState[op.P], op.M, true);
+                        sc.PostQ[op.P] = 0;
                     }
-                    int curQ = postQ[op.P];
+                    int curQ = sc.PostQ[op.P];
                     if (op.Q >= curQ)
                     {
-                        var st = postState[op.P];
+                        var st = sc.PostState[op.P];
                         while (curQ < op.Q)
                         {
                             st = stepCache!.Advance(st, op.M, false);
                             curQ++;
                         }
-                        postState[op.P] = st;
-                        postQ[op.P] = curQ;
+                        sc.PostState[op.P] = st;
+                        sc.PostQ[op.P] = curQ;
                         simRes = st;
                     }
                     else
                     {
-                        var st = stepCache!.Advance(preState[op.P], op.M, true);
+                        var st = stepCache!.Advance(sc.PreState[op.P], op.M, true);
                         for (int qq = 0; qq < op.Q; qq++)
                             st = stepCache.Advance(st, op.M, false);
                         simRes = st;
@@ -1363,90 +1313,225 @@ public sealed class RouteEngine
                 int fpts2 = node.Fpts + simRes.Flt;
                 ulong fmk2 = quotaMode ? MergeQuota(node.Fmk, simRes.Fmk, quotaReqs!) : 0UL;
                 int need2 = NeedDraws(i2, fmk2, got2);
-                int hf2 = HfFromNeed(need2);
                 int hc2 = HcFromNeed(need2);
                 int f2Next = ncost + hc2;
-                if (f2Next > maxFields) continue;
-                if (best.HasValue && f2Next > best.Value.Cost + margin) continue;
+                if (f2Next > costLimit) continue;
 
                 int nfields = node.Fields + op.P + 1 + op.Q;
-                var key2 = (i2, mc.Idx14, op.Q == -1);
-                if (usePackedDom)
+                var nextSegs = new SegLink(op, node.Segs, (node.Segs?.Count ?? 0) + 1);
+                outList.Add((f2Next, new ArNode(ncost, nfields, i2, mc.Idx14, 0, got2, fpts2, fmk2, nextSegs, mc.S14)));
+            }
+        }
+
+        var batch = new List<ArNode>(BatchSize);
+        var batchOutputs = new List<(int F2, ArNode Node)>[BatchSize];
+        for (int b = 0; b < BatchSize; b++) batchOutputs[b] = new List<(int, ArNode)>(32);
+        var mainScratch = new ArWorkerScratch(segMax);
+        int maxDeg = Environment.ProcessorCount;
+        var parallelOpts = new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = maxDeg };
+        int nextProgressPop = 5000;
+
+        while (!cancelled && nodeBudget > 0)
+        {
+            while (curF <= maxFields && (buckets[curF] == null || bucketHead[curF] >= buckets[curF]!.Count))
+                curF++;
+            if (curF > maxFields) break;
+            if (ct.IsCancellationRequested) { cancelled = true; break; }
+            if (best.HasValue && curF > best.Value.Cost + margin)
+            {
+                exact = true;
+                break;
+            }
+
+            var curBucket = buckets[curF]!;
+            int head = bucketHead[curF];
+            batch.Clear();
+            ArNode lastPopped = default;
+            while (head < curBucket.Count && batch.Count < BatchSize)
+            {
+                var node = curBucket[head++];
+                bool isGoal = quotaMode ? node.Fmk == quotaTarget : node.Got >= targetN;
+                if (isGoal)
                 {
-                    int gCap = got2 >= targetN ? targetN : got2;
-                    ushort ucost = (ushort)ncost;
-                    if (visitedPacked!.TryGetValue(key2, out ulong packed))
+                    var matSegs = SegLink.Materialize(node.Segs);
+                    if (!emittedKeys.Add(SegKey(matSegs))) continue;
+                    var planRec = BuildPlanRecord(node.Cost, matSegs);
+                    foundPlans.Add(planRec);
+                    if (!best.HasValue || (node.Cost < best.Value.Cost || (node.Cost == best.Value.Cost && node.CurIdx > best.Value.EndIdx)))
+                        best = (node.Cost, node.Fields, matSegs, node.CurIdx);
+                    onPlanFound?.Invoke(planRec);
+                    if (best.HasValue && curF > best.Value.Cost + margin)
                     {
-                        if (ucost >= (ushort)((packed >> (gCap * 16)) & 0xFFFFUL)) continue;
-                        for (int g = gCap; g >= 0; g--)
-                        {
-                            int shift = g * 16;
-                            if (ucost < (ushort)((packed >> shift) & 0xFFFFUL))
-                                packed = (packed & ~(0xFFFFUL << shift)) | ((ulong)ucost << shift);
-                            else
-                                break;
-                        }
-                        visitedPacked[key2] = packed;
+                        exact = true;
+                        break;
                     }
-                    else
-                    {
-                        ulong np = ulong.MaxValue;
-                        for (int g = 0; g <= gCap; g++)
-                        {
-                            int shift = g * 16;
-                            np = (np & ~(0xFFFFUL << shift)) | ((ulong)ucost << shift);
-                        }
-                        visitedPacked[key2] = np;
-                    }
+                    continue;
                 }
-                else if (useFastDom)
+                if (node.Cost >= maxFields) continue;
+                if (node.CurIdx > hiIdx) continue;
+
+                pops += 1;
+                if (pops > nodeBudget) { budgetExceeded = true; break; }
+                lastPopped = node;
+
+                if (quotaMode)
                 {
-                    int gCap = got2 >= targetN ? targetN : got2;
-                    ushort ucost = (ushort)ncost;
-                    if (visitedFast!.TryGetValue(key2, out var bestCosts))
+                    bool feasible = true;
+                    for (int k = 0; k < fwN; k++)
                     {
-                        if (ucost >= bestCosts[gCap]) continue;
-                        for (int g = gCap; g >= 0 && ucost < bestCosts[g]; g--)
-                            bestCosts[g] = ucost;
+                        int cur = (int)((node.Fmk >> (k * 4)) & 0xFUL);
+                        int rem = quotaReqs![k] - cur;
+                        if (rem > 0 && fwIdx[k].Count - BisectRight(fwIdx[k], node.CurIdx) < rem)
+                        {
+                            feasible = false;
+                            break;
+                        }
                     }
-                    else
-                    {
-                        var arr = new ushort[targetN + 1];
-                        for (int g = 0; g <= gCap; g++) arr[g] = ucost;
-                        for (int g = gCap + 1; g <= targetN; g++) arr[g] = ushort.MaxValue;
-                        visitedFast[key2] = arr;
-                    }
+                    if (!feasible) continue;
                 }
                 else
                 {
-                    var cand = new ParetoEntry(got2, fpts2, fmk2, ncost, i2);
-                    if (visited!.TryGetValue(key2, out var paras))
+                    int remCnt = pidxTarget.Count - BisectRight(pidxTarget, node.CurIdx);
+                    if (remCnt < targetN - node.Got) continue;
+                }
+                batch.Add(node);
+            }
+            bucketHead[curF] = head;
+            if (head >= curBucket.Count)
+            {
+                curBucket.Clear();
+                bucketHead[curF] = 0;
+            }
+
+            if (progress != null && pops >= nextProgressPop)
+            {
+                progress.Report(new SearchProgress("search", pops, best?.Cost, best?.EndIdx, lastPopped.Got, lastPopped.Fpts, fwN));
+                nextProgressPop = pops + 5000;
+            }
+            if (exact || budgetExceeded) break;
+            if (batch.Count == 0) continue;
+
+            int costLimit = best.HasValue ? Math.Min(maxFields, best.Value.Cost + margin) : maxFields;
+            if (batch.Count >= ParallelThreshold && maxDeg > 1)
+            {
+                try
+                {
+                    Parallel.For(0, batch.Count, parallelOpts,
+                        () => new ArWorkerScratch(segMax),
+                        (b, _, scratch) =>
+                        {
+                            var outList = batchOutputs[b];
+                            outList.Clear();
+                            ExpandArNode(batch[b], costLimit, scratch, outList);
+                            return scratch;
+                        },
+                        _ => { });
+                }
+                catch (OperationCanceledException)
+                {
+                    cancelled = true;
+                    break;
+                }
+            }
+            else
+            {
+                for (int b = 0; b < batch.Count; b++)
+                {
+                    var outList = batchOutputs[b];
+                    outList.Clear();
+                    ExpandArNode(batch[b], costLimit, mainScratch, outList);
+                }
+            }
+
+            int mergeLimit = best.HasValue ? Math.Min(maxFields, best.Value.Cost + margin) : maxFields;
+            for (int b = 0; b < batch.Count; b++)
+            {
+                var outList = batchOutputs[b];
+                for (int j = 0; j < outList.Count; j++)
+                {
+                    var (f2Next, nextNode) = outList[j];
+                    if (f2Next > mergeLimit) continue;
+
+                    int ncost = nextNode.Cost;
+                    int got2 = nextNode.Got;
+                    var key2 = (nextNode.CurIdx, nextNode.CurI14, nextNode.Segs!.Seg.Q == -1);
+                    if (usePackedDom)
                     {
-                        bool dominated = false;
-                        for (int pi = 0; pi < paras.Count; pi++)
+                        int gCap = got2 >= targetN ? targetN : got2;
+                        ushort ucost = (ushort)ncost;
+                        if (visitedPacked!.TryGetValue(key2, out ulong packed))
                         {
-                            if (paras[pi].Dominates(cand, qCount)) { dominated = true; break; }
+                            if (ucost >= (ushort)((packed >> (gCap * 16)) & 0xFFFFUL)) continue;
+                            for (int g = gCap; g >= 0; g--)
+                            {
+                                int shift = g * 16;
+                                if (ucost < (ushort)((packed >> shift) & 0xFFFFUL))
+                                    packed = (packed & ~(0xFFFFUL << shift)) | ((ulong)ucost << shift);
+                                else
+                                    break;
+                            }
+                            visitedPacked[key2] = packed;
                         }
-                        if (dominated) continue;
-                        int write = 0;
-                        for (int pi = 0; pi < paras.Count; pi++)
+                        else
                         {
-                            var v = paras[pi];
-                            if (!cand.Dominates(v, qCount)) paras[write++] = v;
+                            ulong np = ulong.MaxValue;
+                            for (int g = 0; g <= gCap; g++)
+                            {
+                                int shift = g * 16;
+                                np = (np & ~(0xFFFFUL << shift)) | ((ulong)ucost << shift);
+                            }
+                            visitedPacked[key2] = np;
                         }
-                        if (write < paras.Count) paras.RemoveRange(write, paras.Count - write);
-                        paras.Add(cand);
+                    }
+                    else if (useFastDom)
+                    {
+                        int gCap = got2 >= targetN ? targetN : got2;
+                        ushort ucost = (ushort)ncost;
+                        if (visitedFast!.TryGetValue(key2, out var bestCosts))
+                        {
+                            if (ucost >= bestCosts[gCap]) continue;
+                            for (int g = gCap; g >= 0 && ucost < bestCosts[g]; g--)
+                                bestCosts[g] = ucost;
+                        }
+                        else
+                        {
+                            var arr = new ushort[targetN + 1];
+                            for (int g = 0; g <= gCap; g++) arr[g] = ucost;
+                            for (int g = gCap + 1; g <= targetN; g++) arr[g] = ushort.MaxValue;
+                            visitedFast[key2] = arr;
+                        }
                     }
                     else
                     {
-                        visited[key2] = [cand];
+                        var cand = new ParetoEntry(got2, nextNode.Fpts, nextNode.Fmk, ncost, nextNode.CurIdx);
+                        if (visited!.TryGetValue(key2, out var paras))
+                        {
+                            bool dominated = false;
+                            for (int pi = 0; pi < paras.Count; pi++)
+                            {
+                                if (paras[pi].Dominates(cand, qCount)) { dominated = true; break; }
+                            }
+                            if (dominated) continue;
+                            int write = 0;
+                            for (int pi = 0; pi < paras.Count; pi++)
+                            {
+                                var v = paras[pi];
+                                if (!cand.Dominates(v, qCount)) paras[write++] = v;
+                            }
+                            if (write < paras.Count) paras.RemoveRange(write, paras.Count - write);
+                            paras.Add(cand);
+                        }
+                        else
+                        {
+                            visited[key2] = [cand];
+                        }
                     }
-                }
 
-                var nextSegs = new SegLink(op, node.Segs, (node.Segs?.Count ?? 0) + 1);
-                heap.Enqueue(
-                    new ArNode(ncost, nfields, i2, mc.Idx14, 0, got2, fpts2, fmk2, nextSegs, mc.S14),
-                    new ArHeapKey(f2Next, nfields + hf2, ncost, nfields, i2, mc.Idx14, 0, cnt++));
+                    var dst = buckets[f2Next];
+                    if (dst == null) { dst = new List<ArNode>(64); buckets[f2Next] = dst; }
+                    dst.Add(nextNode);
+                    if (f2Next < curF) curF = f2Next;
+                }
             }
         }
         if (!cancelled && nodeBudget > 0 && !budgetExceeded && best.HasValue)
@@ -1596,7 +1681,6 @@ public sealed class RouteEngine
         var pidx = pts.Select(p => p.Jpos).ToList();
         int segCapMax = segMax + 1;
         int minMult = mset[0];
-        int maxRate = 1;
         long bestRateNum = 1;
         long bestRateDen = 1;
         foreach (int m in mset)
@@ -1611,7 +1695,6 @@ public sealed class RouteEngine
                 if (cHit > mHit) mHit = cHit;
             }
             int rM = Math.Min(18 * m, dpr + 2 * mHit);
-            if (rM > maxRate) maxRate = rM;
             if (m == mset[0] || (long)rM * bestRateDen > bestRateNum * m)
             {
                 bestRateNum = rM;
@@ -1642,7 +1725,6 @@ public sealed class RouteEngine
             }
             return nd;
         }
-        int HfFromNeed(int nd) => nd <= 0 ? 0 : (nd + maxRate - 1) / maxRate;
         int HcFromNeed(int nd) => nd <= 0 ? 0 : (int)Math.Max(minMult, (nd * bestRateDen + maxDrawsPerCostNum - 1) / maxDrawsPerCostNum);
 
         (int EndIdx, List<RawHit> Hits) ReplayAp(List<SegSpec> segs)
@@ -1835,11 +1917,18 @@ public sealed class RouteEngine
 
         progress?.Report(new SearchProgress("greedy", 0, best?.Cost, best?.EndIdx));
 
-        var heap = new PriorityQueue<ApNode, ApHeapKey>();
+        const int BatchSize = 256;
+        const int ParallelThreshold = 32;
+        var buckets = new List<ApNode>?[maxFields + 1];
+        var bucketHead = new int[maxFields + 1];
+        int curF = maxFields + 1;
         int startNeed = NeedDraws(idx0, 0, 0);
-        int startHf = HfFromNeed(startNeed);
         int startHc = HcFromNeed(startNeed);
-        heap.Enqueue(new ApNode(0, 0, idx0, 0, 0, 0, null), new ApHeapKey(startHc, startHf, 0, 0, idx0, 0, 0, 0));
+        if (startHc <= maxFields)
+        {
+            buckets[startHc] = [new ApNode(0, 0, idx0, 0, 0, 0, null)];
+            curF = startHc;
+        }
         bool useFastDom = !quotaMode && targetN <= 32 && maxFields < ushort.MaxValue;
         bool usePackedDom = useFastDom && targetN <= 3;
         var visitedPacked = usePackedDom ? new Dictionary<(int, bool), ulong>(4096) : null;
@@ -1854,60 +1943,16 @@ public sealed class RouteEngine
         }
         var visited = useFastDom ? null : new Dictionary<(int, bool), List<ParetoEntry>> { [(idx0, false)] = [new ParetoEntry(0, 0, 0, 0, idx0)] };
         var stepCache = new RoundStepCache(this, idx0, baseIdx, n1, vvAll, maskA, useWhitelist, quotaReqs);
+        stepCache.EnsureSlots(mset);
         var foundPlans = new List<AutoPlanRecord>();
-        var preState = new SimState[segMax + 2];
-        var postState = new SimState[segMax + 2];
-        var postQ = new int[segMax + 2];
         int pops = 0;
         bool exact = false;
         bool budgetExceeded = false;
         bool cancelled = false;
         int margin = collectPlans == 1 ? 0 : 2;
 
-        while (heap.TryDequeue(out var node, out var hkey))
+        void ExpandApNode(ApNode node, int costLimit, ApWorkerScratch sc, List<(int F2, ApNode Node)> outList)
         {
-            if (ct.IsCancellationRequested) { cancelled = true; break; }
-            int f2 = hkey.F2;
-            if (best.HasValue && f2 > best.Value.Cost + margin) { exact = true; break; }
-
-            bool isGoal = quotaMode ? node.Fmk == quotaTarget : node.Got >= targetN;
-            if (isGoal)
-            {
-                var matSegs = SegLink.Materialize(node.Segs);
-                if (!best.HasValue || node.Cost < best.Value.Cost || (node.Cost == best.Value.Cost && node.CurIdx > best.Value.EndIdx))
-                    best = (node.Cost, node.Fields, matSegs, node.CurIdx);
-                var planRec = BuildApPlanRecord(node.Cost, node.Fields, matSegs);
-                foundPlans.Add(planRec);
-                onPlanFound?.Invoke(planRec);
-                continue;
-            }
-            if (node.Cost >= maxFields) continue;
-            if (node.CurIdx > hiIdx) continue;
-            pops += 1;
-            if (pops > popBudget) { budgetExceeded = true; break; }
-            if (progress != null && pops % 10000 == 0)
-                progress.Report(new SearchProgress("search", pops, best?.Cost, best?.EndIdx, node.Got, node.Fpts, fwN));
-
-            if (quotaMode)
-            {
-                bool feasible = true;
-                for (int k = 0; k < fwN; k++)
-                {
-                    int cur = (int)((node.Fmk >> (k * 4)) & 0xFUL);
-                    int rem = quotaReqs![k] - cur;
-                    if (rem > 0 && fwIdx[k].Count - BisectRight(fwIdx[k], node.CurIdx) < rem)
-                    {
-                        feasible = false;
-                        break;
-                    }
-                }
-                if (!feasible) continue;
-            }
-            else
-            {
-                if (pidxTarget.Count - BisectRight(pidxTarget, node.CurIdx) < targetN - node.Got) continue;
-            }
-
             int prevQ = node.Segs != null ? node.Segs.Seg.Q : int.MinValue;
             int lastM = -1;
             int preComputed = 0;
@@ -1916,50 +1961,49 @@ public sealed class RouteEngine
             {
                 if (prevQ != int.MinValue && !OkSeq(prevQ, op.Q)) continue;
                 int ncost = node.Cost + op.M;
-                if (ncost > maxFields) break;
-                if (best.HasValue && ncost > best.Value.Cost + margin) break;
+                if (ncost > costLimit) break;
                 int nfields = node.Fields + op.P + 1 + op.Q;
 
                 if (op.M != lastM)
                 {
                     lastM = op.M;
                     preComputed = 0;
-                    preState[0] = new SimState(node.CurIdx, 0, 0, 0, false);
-                    Array.Fill(postQ, -1);
+                    sc.PreState[0] = new SimState(node.CurIdx, 0, 0, 0, false);
+                    Array.Fill(sc.PostQ, -1);
                 }
                 while (preComputed < op.P)
                 {
-                    preState[preComputed + 1] = stepCache.Advance(preState[preComputed], op.M, false);
+                    sc.PreState[preComputed + 1] = stepCache.Advance(sc.PreState[preComputed], op.M, false);
                     preComputed++;
                 }
                 SimState simRes;
                 if (op.Q == -1)
                 {
-                    simRes = preState[op.P];
+                    simRes = sc.PreState[op.P];
                 }
                 else
                 {
-                    if (postQ[op.P] == -1)
+                    if (sc.PostQ[op.P] == -1)
                     {
-                        postState[op.P] = stepCache.Advance(preState[op.P], op.M, true);
-                        postQ[op.P] = 0;
+                        sc.PostState[op.P] = stepCache.Advance(sc.PreState[op.P], op.M, true);
+                        sc.PostQ[op.P] = 0;
                     }
-                    int curQ = postQ[op.P];
+                    int curQ = sc.PostQ[op.P];
                     if (op.Q >= curQ)
                     {
-                        var st = postState[op.P];
+                        var st = sc.PostState[op.P];
                         while (curQ < op.Q)
                         {
                             st = stepCache.Advance(st, op.M, false);
                             curQ++;
                         }
-                        postState[op.P] = st;
-                        postQ[op.P] = curQ;
+                        sc.PostState[op.P] = st;
+                        sc.PostQ[op.P] = curQ;
                         simRes = st;
                     }
                     else
                     {
-                        var st = stepCache.Advance(preState[op.P], op.M, true);
+                        var st = stepCache.Advance(sc.PreState[op.P], op.M, true);
                         for (int qq = 0; qq < op.Q; qq++)
                             st = stepCache.Advance(st, op.M, false);
                         simRes = st;
@@ -1972,89 +2016,213 @@ public sealed class RouteEngine
                 int fpts2 = node.Fpts + simRes.Flt;
                 ulong fmk2 = quotaMode ? MergeQuota(node.Fmk, simRes.Fmk, quotaReqs!) : 0UL;
                 int need2 = NeedDraws(i2, fmk2, got2);
-                int hf2 = HfFromNeed(need2);
                 int hc2 = HcFromNeed(need2);
                 int f2Next = ncost + hc2;
-                if (f2Next > maxFields) continue;
-                if (best.HasValue && f2Next > best.Value.Cost + margin) continue;
+                if (f2Next > costLimit) continue;
 
-                var key2 = (i2, op.Q == -1);
-                if (usePackedDom)
+                var nextSegs = new SegLink(op, node.Segs, (node.Segs?.Count ?? 0) + 1);
+                outList.Add((f2Next, new ApNode(ncost, nfields, i2, got2, fpts2, fmk2, nextSegs)));
+            }
+        }
+
+        var batch = new List<ApNode>(BatchSize);
+        var batchOutputs = new List<(int F2, ApNode Node)>[BatchSize];
+        for (int b = 0; b < BatchSize; b++) batchOutputs[b] = new List<(int, ApNode)>(32);
+        var mainScratch = new ApWorkerScratch(segMax);
+        int maxDeg = Environment.ProcessorCount;
+        var parallelOpts = new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = maxDeg };
+        int nextProgressPop = 10000;
+
+        while (!cancelled && popBudget > 0)
+        {
+            while (curF <= maxFields && (buckets[curF] == null || bucketHead[curF] >= buckets[curF]!.Count))
+                curF++;
+            if (curF > maxFields) break;
+            if (ct.IsCancellationRequested) { cancelled = true; break; }
+            if (best.HasValue && curF > best.Value.Cost + margin) { exact = true; break; }
+
+            var curBucket = buckets[curF]!;
+            int head = bucketHead[curF];
+            batch.Clear();
+            ApNode lastPopped = default;
+            while (head < curBucket.Count && batch.Count < BatchSize)
+            {
+                var node = curBucket[head++];
+                bool isGoal = quotaMode ? node.Fmk == quotaTarget : node.Got >= targetN;
+                if (isGoal)
                 {
-                    int gCap = got2 >= targetN ? targetN : got2;
-                    ushort ucost = (ushort)ncost;
-                    if (visitedPacked!.TryGetValue(key2, out ulong packed))
-                    {
-                        if (ucost >= (ushort)((packed >> (gCap * 16)) & 0xFFFFUL)) continue;
-                        for (int g = gCap; g >= 0; g--)
-                        {
-                            int shift = g * 16;
-                            if (ucost < (ushort)((packed >> shift) & 0xFFFFUL))
-                                packed = (packed & ~(0xFFFFUL << shift)) | ((ulong)ucost << shift);
-                            else
-                                break;
-                        }
-                        visitedPacked[key2] = packed;
-                    }
-                    else
-                    {
-                        ulong np = ulong.MaxValue;
-                        for (int g = 0; g <= gCap; g++)
-                        {
-                            int shift = g * 16;
-                            np = (np & ~(0xFFFFUL << shift)) | ((ulong)ucost << shift);
-                        }
-                        visitedPacked[key2] = np;
-                    }
+                    var matSegs = SegLink.Materialize(node.Segs);
+                    if (!best.HasValue || node.Cost < best.Value.Cost || (node.Cost == best.Value.Cost && node.CurIdx > best.Value.EndIdx))
+                        best = (node.Cost, node.Fields, matSegs, node.CurIdx);
+                    var planRec = BuildApPlanRecord(node.Cost, node.Fields, matSegs);
+                    foundPlans.Add(planRec);
+                    onPlanFound?.Invoke(planRec);
+                    if (best.HasValue && curF > best.Value.Cost + margin) { exact = true; break; }
+                    continue;
                 }
-                else if (useFastDom)
+                if (node.Cost >= maxFields) continue;
+                if (node.CurIdx > hiIdx) continue;
+                pops += 1;
+                if (pops > popBudget) { budgetExceeded = true; break; }
+                lastPopped = node;
+
+                if (quotaMode)
                 {
-                    int gCap = got2 >= targetN ? targetN : got2;
-                    ushort ucost = (ushort)ncost;
-                    if (visitedFast!.TryGetValue(key2, out var bestCosts))
+                    bool feasible = true;
+                    for (int k = 0; k < fwN; k++)
                     {
-                        if (ucost >= bestCosts[gCap]) continue;
-                        for (int g = gCap; g >= 0 && ucost < bestCosts[g]; g--)
-                            bestCosts[g] = ucost;
+                        int cur = (int)((node.Fmk >> (k * 4)) & 0xFUL);
+                        int rem = quotaReqs![k] - cur;
+                        if (rem > 0 && fwIdx[k].Count - BisectRight(fwIdx[k], node.CurIdx) < rem)
+                        {
+                            feasible = false;
+                            break;
+                        }
                     }
-                    else
-                    {
-                        var arr = new ushort[targetN + 1];
-                        for (int g = 0; g <= gCap; g++) arr[g] = ucost;
-                        for (int g = gCap + 1; g <= targetN; g++) arr[g] = ushort.MaxValue;
-                        visitedFast[key2] = arr;
-                    }
+                    if (!feasible) continue;
                 }
                 else
                 {
-                    var cand = new ParetoEntry(got2, fpts2, fmk2, ncost, i2);
-                    if (visited!.TryGetValue(key2, out var paras))
+                    if (pidxTarget.Count - BisectRight(pidxTarget, node.CurIdx) < targetN - node.Got) continue;
+                }
+                batch.Add(node);
+            }
+            bucketHead[curF] = head;
+            if (head >= curBucket.Count)
+            {
+                curBucket.Clear();
+                bucketHead[curF] = 0;
+            }
+
+            if (progress != null && pops >= nextProgressPop)
+            {
+                progress.Report(new SearchProgress("search", pops, best?.Cost, best?.EndIdx, lastPopped.Got, lastPopped.Fpts, fwN));
+                nextProgressPop = pops + 10000;
+            }
+            if (exact || budgetExceeded) break;
+            if (batch.Count == 0) continue;
+
+            int costLimit = best.HasValue ? Math.Min(maxFields, best.Value.Cost + margin) : maxFields;
+            if (batch.Count >= ParallelThreshold && maxDeg > 1)
+            {
+                try
+                {
+                    Parallel.For(0, batch.Count, parallelOpts,
+                        () => new ApWorkerScratch(segMax),
+                        (b, _, scratch) =>
+                        {
+                            var outList = batchOutputs[b];
+                            outList.Clear();
+                            ExpandApNode(batch[b], costLimit, scratch, outList);
+                            return scratch;
+                        },
+                        _ => { });
+                }
+                catch (OperationCanceledException)
+                {
+                    cancelled = true;
+                    break;
+                }
+            }
+            else
+            {
+                for (int b = 0; b < batch.Count; b++)
+                {
+                    var outList = batchOutputs[b];
+                    outList.Clear();
+                    ExpandApNode(batch[b], costLimit, mainScratch, outList);
+                }
+            }
+
+            int mergeLimit = best.HasValue ? Math.Min(maxFields, best.Value.Cost + margin) : maxFields;
+            for (int b = 0; b < batch.Count; b++)
+            {
+                var outList = batchOutputs[b];
+                for (int j = 0; j < outList.Count; j++)
+                {
+                    var (f2Next, nextNode) = outList[j];
+                    if (f2Next > mergeLimit) continue;
+
+                    int ncost = nextNode.Cost;
+                    int got2 = nextNode.Got;
+                    var key2 = (nextNode.CurIdx, nextNode.Segs!.Seg.Q == -1);
+                    if (usePackedDom)
                     {
-                        bool dominated = false;
-                        for (int pi = 0; pi < paras.Count; pi++)
+                        int gCap = got2 >= targetN ? targetN : got2;
+                        ushort ucost = (ushort)ncost;
+                        if (visitedPacked!.TryGetValue(key2, out ulong packed))
                         {
-                            if (paras[pi].Dominates(cand, qCount)) { dominated = true; break; }
+                            if (ucost >= (ushort)((packed >> (gCap * 16)) & 0xFFFFUL)) continue;
+                            for (int g = gCap; g >= 0; g--)
+                            {
+                                int shift = g * 16;
+                                if (ucost < (ushort)((packed >> shift) & 0xFFFFUL))
+                                    packed = (packed & ~(0xFFFFUL << shift)) | ((ulong)ucost << shift);
+                                else
+                                    break;
+                            }
+                            visitedPacked[key2] = packed;
                         }
-                        if (dominated) continue;
-                        int write = 0;
-                        for (int pi = 0; pi < paras.Count; pi++)
+                        else
                         {
-                            var v = paras[pi];
-                            if (!cand.Dominates(v, qCount)) paras[write++] = v;
+                            ulong np = ulong.MaxValue;
+                            for (int g = 0; g <= gCap; g++)
+                            {
+                                int shift = g * 16;
+                                np = (np & ~(0xFFFFUL << shift)) | ((ulong)ucost << shift);
+                            }
+                            visitedPacked[key2] = np;
                         }
-                        if (write < paras.Count) paras.RemoveRange(write, paras.Count - write);
-                        paras.Add(cand);
+                    }
+                    else if (useFastDom)
+                    {
+                        int gCap = got2 >= targetN ? targetN : got2;
+                        ushort ucost = (ushort)ncost;
+                        if (visitedFast!.TryGetValue(key2, out var bestCosts))
+                        {
+                            if (ucost >= bestCosts[gCap]) continue;
+                            for (int g = gCap; g >= 0 && ucost < bestCosts[g]; g--)
+                                bestCosts[g] = ucost;
+                        }
+                        else
+                        {
+                            var arr = new ushort[targetN + 1];
+                            for (int g = 0; g <= gCap; g++) arr[g] = ucost;
+                            for (int g = gCap + 1; g <= targetN; g++) arr[g] = ushort.MaxValue;
+                            visitedFast[key2] = arr;
+                        }
                     }
                     else
                     {
-                        visited[key2] = [cand];
+                        var cand = new ParetoEntry(got2, nextNode.Fpts, nextNode.Fmk, ncost, nextNode.CurIdx);
+                        if (visited!.TryGetValue(key2, out var paras))
+                        {
+                            bool dominated = false;
+                            for (int pi = 0; pi < paras.Count; pi++)
+                            {
+                                if (paras[pi].Dominates(cand, qCount)) { dominated = true; break; }
+                            }
+                            if (dominated) continue;
+                            int write = 0;
+                            for (int pi = 0; pi < paras.Count; pi++)
+                            {
+                                var v = paras[pi];
+                                if (!cand.Dominates(v, qCount)) paras[write++] = v;
+                            }
+                            if (write < paras.Count) paras.RemoveRange(write, paras.Count - write);
+                            paras.Add(cand);
+                        }
+                        else
+                        {
+                            visited[key2] = [cand];
+                        }
                     }
-                }
 
-                var nextSegs = new SegLink(op, node.Segs, (node.Segs?.Count ?? 0) + 1);
-                heap.Enqueue(
-                    new ApNode(ncost, nfields, i2, got2, fpts2, fmk2, nextSegs),
-                    new ApHeapKey(f2Next, nfields + hf2, ncost, nfields, i2, got2, fpts2, fmk2));
+                    var dst = buckets[f2Next];
+                    if (dst == null) { dst = new List<ApNode>(64); buckets[f2Next] = dst; }
+                    dst.Add(nextNode);
+                    if (f2Next < curF) curF = f2Next;
+                }
             }
         }
         if (!cancelled && popBudget > 0 && !budgetExceeded && best.HasValue)
