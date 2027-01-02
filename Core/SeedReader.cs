@@ -224,9 +224,9 @@ public static class SeedReader
             if (string.IsNullOrWhiteSpace(appVersion))
             {
                 var ver = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-                appVersion = ver != null ? $"v{ver.Major}.{ver.Minor}.{ver.Build}" : "v0.3.8";
+                appVersion = ver != null ? $"v{ver.Major}.{ver.Minor}.{ver.Build}" : "v0.3.9";
             }
-            string logDir = Path.Combine(AppContext.BaseDirectory, "seeds_log");
+            string logDir = AppDataPaths.SeedsLogDir;
             Directory.CreateDirectory(logDir);
             string logFile = Path.Combine(logDir, "seed_history.jsonl");
             var rec = new Dictionary<string, object?>

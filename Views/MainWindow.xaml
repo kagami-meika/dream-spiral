@@ -64,57 +64,11 @@
             </ToggleButton>
 
             <!-- Always-On-Top Mini Window Toggle -->
-            <ToggleButton x:Name="BtnMiniWindow" Style="{StaticResource PillToggle}" Margin="0,0,6,0" Padding="8,2.5"
+            <ToggleButton x:Name="BtnMiniWindow" Style="{StaticResource PillToggle}" Margin="0,0,8,0" Padding="8,2.5"
                           Checked="OnMiniWindowToggle" Unchecked="OnMiniWindowToggle"
                           ToolTip="打开置顶迷你追踪小窗（自动开启实时追踪）">
               <TextBlock Text="迷你窗" FontSize="11"/>
             </ToggleButton>
-
-            <!-- Language Toggle -->
-            <Border Background="{DynamicResource BgInput}" BorderBrush="{DynamicResource BorderDefault}" BorderThickness="1" CornerRadius="0" Margin="0,0,6,0">
-              <StackPanel Orientation="Horizontal">
-                <RadioButton x:Name="RbLangCn" Content="中" IsChecked="True" Margin="0" Checked="OnLangChanged" GroupName="Lang">
-                  <RadioButton.Template>
-                    <ControlTemplate TargetType="RadioButton">
-                      <Border x:Name="Bd" CornerRadius="0" Padding="8,2.5" Background="Transparent">
-                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                      </Border>
-                      <ControlTemplate.Triggers>
-                        <Trigger Property="IsChecked" Value="True">
-                          <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Accent}"/>
-                          <Setter Property="Foreground" Value="{DynamicResource TextOnAccent}"/>
-                          <Setter Property="FontWeight" Value="SemiBold"/>
-                        </Trigger>
-                      </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                  </RadioButton.Template>
-                </RadioButton>
-                <RadioButton x:Name="RbLangJa" Content="日" Margin="0" Checked="OnLangChanged" GroupName="Lang">
-                  <RadioButton.Template>
-                    <ControlTemplate TargetType="RadioButton">
-                      <Border x:Name="Bd" CornerRadius="0" Padding="8,2.5" Background="Transparent">
-                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                      </Border>
-                      <ControlTemplate.Triggers>
-                        <Trigger Property="IsChecked" Value="True">
-                          <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Accent}"/>
-                          <Setter Property="Foreground" Value="{DynamicResource TextOnAccent}"/>
-                          <Setter Property="FontWeight" Value="SemiBold"/>
-                        </Trigger>
-                      </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                  </RadioButton.Template>
-                </RadioButton>
-              </StackPanel>
-            </Border>
-
-            <!-- Theme Switch -->
-            <Button x:Name="BtnTheme" Click="OnToggleTheme" Padding="8,2.5" Margin="0,0,8,0" ToolTip="切换深浅主题">
-              <StackPanel Orientation="Horizontal">
-                <Path x:Name="IconTheme" Data="{StaticResource IconSun}" Fill="{DynamicResource TextSecondary}" Width="11" Height="11" Stretch="Uniform" Margin="0,0,4,0"/>
-                <TextBlock x:Name="TxtTheme" Text="浅色" FontSize="11"/>
-              </StackPanel>
-            </Button>
 
             <Rectangle Width="1" Height="16" Fill="{DynamicResource BorderDefault}" VerticalAlignment="Center" Margin="0,0,2,0"/>
 
@@ -302,12 +256,12 @@
                       <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0">
-                      <TextBlock Text="目标数量" Style="{StaticResource FieldLabel}" FontSize="11" Margin="0,0,0,3" ToolTip="要拿到的目标掉落总数（留空筛选词时指任意 SSR/专属）"/>
-                      <TextBox x:Name="TxtArN" Text="1" ToolTip="要拿到的目标掉落总数（留空筛选词时指任意 SSR/专属）"/>
+                      <TextBlock Text="目标数量" Style="{StaticResource FieldLabel}" FontSize="11" Margin="0,0,0,3" ToolTip="留空筛选词时指任意 SSR/专属总数；填写筛选词时，未指定数量的词条默认按此值计算"/>
+                      <TextBox x:Name="TxtArN" Text="1" ToolTip="留空筛选词时指任意 SSR/专属总数；填写筛选词时，未指定数量的词条默认按此值计算"/>
                     </StackPanel>
                     <StackPanel Grid.Column="2">
-                      <TextBlock Text="生命石上限" Style="{StaticResource FieldLabel}" FontSize="11" Margin="0,0,0,3" ToolTip="整条路线允许消耗的最大生命石数"/>
-                      <TextBox x:Name="TxtArBudget" Text="200" ToolTip="整条路线允许消耗的最大生命石数"/>
+                      <TextBlock Text="体力石上限" Style="{StaticResource FieldLabel}" FontSize="11" Margin="0,0,0,3" ToolTip="整条路线允许消耗的最大体力石数"/>
+                      <TextBox x:Name="TxtArBudget" Text="200" ToolTip="整条路线允许消耗的最大体力石数"/>
                     </StackPanel>
                   </Grid>
 
@@ -318,7 +272,7 @@
                       <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
                     <DockPanel Grid.Row="0" Margin="0,0,0,4">
-                      <TextBlock Text="生命石倍率" Style="{StaticResource FieldLabel}" FontSize="11"/>
+                      <TextBlock Text="体力石倍率" Style="{StaticResource FieldLabel}" FontSize="11"/>
                       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                         <RadioButton x:Name="RbArAutoMult" Content="自动" IsChecked="True" GroupName="ArMult" Checked="OnArMultModeChanged" Margin="0,0,8,0"/>
                         <RadioButton x:Name="RbArFixMult" Content="固定" GroupName="ArMult" Checked="OnArMultModeChanged" Margin="0"/>
@@ -333,37 +287,30 @@
                     </UniformGrid>
                   </Grid>
 
-                  <!-- Filter Words Row (Whitelist OR by default) -->
+                  <!-- Filter Words Row (AND exact-quota mode) -->
                   <StackPanel Margin="0,0,0,6">
-                    <TextBlock Text="筛选词" Style="{StaticResource FieldLabel}" FontSize="11" Margin="0,0,0,3"/>
-                    <TextBox x:Name="TxtArFilter" ToolTip="逗号分隔，留空 = 任意 SSR/专属；填写后命中其中任一词条即计入目标数量（不约束其他掉落）"/>
+                    <TextBlock Text="筛选词（全部满足，支持 词条:数量）" Style="{StaticResource FieldLabel}" FontSize="11" Margin="0,0,0,3"/>
+                    <TextBox x:Name="TxtArFilter" ToolTip="逗号分隔，留空 = 任意 SSR/专属；填写后全部词条均需满足，未写数量默认按「目标数量」计算（如：专属:2, 意氣沖天）"/>
                   </StackPanel>
 
                   <!-- Collapsible Advanced Section -->
                   <Expander Header="高级" Style="{StaticResource CompactExpander}" IsExpanded="False" Margin="0,0,0,8" FontSize="11">
                     <Border Background="{DynamicResource BgSubtle}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="0" Padding="8,7" Margin="0,4,0,0">
-                      <StackPanel>
-                        <StackPanel Margin="0,0,0,7">
-                          <TextBlock Text="精确配额（词条:数量）" Style="{StaticResource FieldLabel}" FontSize="10.5" Margin="0,0,0,3"/>
-                          <TextBox x:Name="TxtArQuota" ToolTip="指定每个词条各自至少要拿几个，逗号分隔，如：意氣沖天:1, 暖身運動:1；填写后按配额搜索，不约束其他掉落"/>
+                      <Grid>
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="6"/>
+                          <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                          <TextBlock Text="预筛搜索数(万)" Style="{StaticResource FieldLabel}" FontSize="10.5" Margin="0,0,0,3"/>
+                          <TextBox x:Name="TxtArPreNodes" Text="100" ToolTip="一阶段 stream18 搜索 + stream14 校验上限（单位：万），填 0 跳过一阶段"/>
                         </StackPanel>
-                        <Grid Margin="0,0,0,7">
-                          <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="6"/>
-                            <ColumnDefinition Width="*"/>
-                          </Grid.ColumnDefinitions>
-                          <StackPanel Grid.Column="0">
-                            <TextBlock Text="预筛搜索数(万)" Style="{StaticResource FieldLabel}" FontSize="10.5" Margin="0,0,0,3"/>
-                            <TextBox x:Name="TxtArPreNodes" Text="20" ToolTip="快速初筛上限（单位：万），填 0 跳过初筛"/>
-                          </StackPanel>
-                          <StackPanel Grid.Column="2">
-                            <TextBlock Text="精搜搜索数(万)" Style="{StaticResource FieldLabel}" FontSize="10.5" Margin="0,0,0,3"/>
-                            <TextBox x:Name="TxtArNodes" Text="100" ToolTip="深度搜索上限（单位：万）；开启地图约束时填 0 仅跑初筛"/>
-                          </StackPanel>
-                        </Grid>
-                        <CheckBox x:Name="ChkArMapConstraint" Content="地图约束（按实际楼层规划分岔与绕路）" IsChecked="True" FontSize="11" ToolTip="勾选：按实际楼层地图规划路线与绕路补战；取消：仅按掉落流快速找词条组合"/>
-                      </StackPanel>
+                        <StackPanel Grid.Column="2">
+                          <TextBlock Text="兜底精搜数(万)" Style="{StaticResource FieldLabel}" FontSize="10.5" Margin="0,0,0,3"/>
+                          <TextBox x:Name="TxtArNodes" Text="200" ToolTip="仅在一阶段未找到可行路线时触发的二阶段 2D 兜底搜索上限（单位：万）"/>
+                        </StackPanel>
+                      </Grid>
                     </Border>
                   </Expander>
 
@@ -400,10 +347,10 @@
                   <DataGrid Grid.Row="1" x:Name="DgArPlans" SelectionChanged="OnArPlanSelected" Sorting="OnArPlansSorting" BorderThickness="0">
                     <DataGrid.Columns>
                       <DataGridTextColumn Header="方案" Binding="{Binding RankLabel}" SortMemberPath="Index" Width="62" MinWidth="54"/>
-                      <DataGridTextColumn Header="路线摘要" Binding="{Binding RouteSummary}" CanUserSort="False" Width="*" MinWidth="100"/>
                       <DataGridTextColumn Header="轮数" Binding="{Binding Rounds}" Width="44" MinWidth="40"/>
                       <DataGridTextColumn Header="场数" Binding="{Binding Fields}" Width="44" MinWidth="40"/>
-                      <DataGridTextColumn Header="生命石" Binding="{Binding Cost}" Width="52" MinWidth="46"/>
+                      <DataGridTextColumn Header="体力石" Binding="{Binding Cost}" Width="52" MinWidth="46"/>
+                      <DataGridTextColumn Header="路线摘要" Binding="{Binding RouteSummary}" CanUserSort="False" Width="*" MinWidth="100"/>
                     </DataGrid.Columns>
                   </DataGrid>
                 </Grid>
@@ -452,9 +399,17 @@
                   </Grid.RowDefinitions>
                   <Border Grid.Row="0" Background="{DynamicResource BgSubtle}" BorderBrush="{DynamicResource BorderDefault}" BorderThickness="0,0,0,1" Padding="10,5">
                     <Grid>
-                      <TextBlock x:Name="TxtArDropsTitle" Text="目标掉落" Style="{StaticResource SectionTitle}" FontSize="11.5" VerticalAlignment="Center"/>
-                      <CheckBox x:Name="ChkArShowLowRarity" Content="显示 R/SR" IsChecked="False" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0" FontSize="11"
-                                Checked="OnArShowLowRarityChanged" Unchecked="OnArShowLowRarityChanged"/>
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                      </Grid.ColumnDefinitions>
+                      <TextBlock Grid.Column="0" x:Name="TxtArDropsTitle" Text="目标掉落" Style="{StaticResource SectionTitle}" FontSize="11.5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,6,0"/>
+                      <WrapPanel Grid.Column="1" VerticalAlignment="Center">
+                        <ToggleButton x:Name="TgArDropR" Style="{StaticResource PillToggle}" Content="R" Padding="6,1.5" FontSize="10.5" Checked="OnArDropRarityChanged" Unchecked="OnArDropRarityChanged"/>
+                        <ToggleButton x:Name="TgArDropSr" Style="{StaticResource PillToggle}" Content="SR" Padding="6,1.5" FontSize="10.5" Checked="OnArDropRarityChanged" Unchecked="OnArDropRarityChanged"/>
+                        <ToggleButton x:Name="TgArDropSsr" Style="{StaticResource PillToggle}" Content="SSR通用" IsChecked="True" Padding="6,1.5" FontSize="10.5" Checked="OnArDropRarityChanged" Unchecked="OnArDropRarityChanged"/>
+                        <ToggleButton x:Name="TgArDropExcl" Style="{StaticResource PillToggle}" Content="专属" IsChecked="True" Padding="6,1.5" FontSize="10.5" Checked="OnArDropRarityChanged" Unchecked="OnArDropRarityChanged"/>
+                      </WrapPanel>
                     </Grid>
                   </Border>
                   <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="10,8">
@@ -566,7 +521,7 @@
                       <DataGridTextColumn Header="潜在特性" Binding="{Binding AbilityName}" Width="1.25*" MinWidth="120"/>
                       <DataGridTextColumn Header="稀有度" Binding="{Binding RankDisplay}" Width="68" MinWidth="62"/>
                       <DataGridTextColumn Header="距当前抽数" Binding="{Binding DistDraws}" Width="82" MinWidth="72"/>
-                      <DataGridTextColumn Header="≈生命石" Binding="{Binding ApproxStamina}" Width="68" MinWidth="58"/>
+                      <DataGridTextColumn Header="≈体力石" Binding="{Binding ApproxStamina}" Width="68" MinWidth="58"/>
                       <DataGridTextColumn Header="判定率" Binding="{Binding RateHint}" Width="82" MinWidth="70"/>
                     </DataGrid.Columns>
                   </DataGrid>
@@ -577,6 +532,94 @@
               </Grid>
             </Border>
           </Grid>
+        </TabItem>
+
+        <!-- ──────── TAB 3: 设置 ──────── -->
+        <TabItem Header="设置">
+          <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="2,4">
+            <StackPanel MaxWidth="680" HorizontalAlignment="Left">
+              <Border Style="{StaticResource Card}" Padding="14,12" Margin="0,0,0,8">
+                <StackPanel>
+                  <TextBlock Text="常规设置" Style="{StaticResource SectionTitle}" FontSize="13" Margin="0,0,0,10"/>
+
+                  <!-- Persist Settings -->
+                  <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="160"/>
+                      <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="是否持久化设置" Style="{StaticResource FieldLabel}" FontSize="12" VerticalAlignment="Center"/>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                      <RadioButton x:Name="RbSetPersistNo" Content="否" IsChecked="True" GroupName="SetPersist" Checked="OnSettingsChanged" Margin="0,0,16,0"/>
+                      <RadioButton x:Name="RbSetPersistYes" Content="是" GroupName="SetPersist" Checked="OnSettingsChanged"/>
+                    </StackPanel>
+                  </Grid>
+
+                  <!-- Theme -->
+                  <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="160"/>
+                      <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="主题颜色" Style="{StaticResource FieldLabel}" FontSize="12" VerticalAlignment="Center"/>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                      <RadioButton x:Name="RbSetThemeSystem" Content="跟随系统" IsChecked="True" GroupName="SetTheme" Checked="OnSettingsChanged" Margin="0,0,16,0"/>
+                      <RadioButton x:Name="RbSetThemeDark" Content="黑" GroupName="SetTheme" Checked="OnSettingsChanged" Margin="0,0,16,0"/>
+                      <RadioButton x:Name="RbSetThemeLight" Content="白" GroupName="SetTheme" Checked="OnSettingsChanged"/>
+                    </StackPanel>
+                  </Grid>
+
+                  <!-- Term Language -->
+                  <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="160"/>
+                      <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="词条语言" Style="{StaticResource FieldLabel}" FontSize="12" VerticalAlignment="Center"/>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                      <RadioButton x:Name="RbSetLangCn" Content="繁体中文" IsChecked="True" GroupName="SetLang" Checked="OnSettingsChanged" Margin="0,0,16,0"/>
+                      <RadioButton x:Name="RbSetLangJa" Content="日文" GroupName="SetLang" Checked="OnSettingsChanged"/>
+                    </StackPanel>
+                  </Grid>
+
+                  <!-- Log Level -->
+                  <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="160"/>
+                      <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="日志等级" Style="{StaticResource FieldLabel}" FontSize="12" VerticalAlignment="Center"/>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                      <RadioButton x:Name="RbSetLogDebug" Content="DEBUG" GroupName="SetLog" Checked="OnSettingsChanged" Margin="0,0,14,0"/>
+                      <RadioButton x:Name="RbSetLogInfo" Content="INFO" GroupName="SetLog" Checked="OnSettingsChanged" Margin="0,0,14,0"/>
+                      <RadioButton x:Name="RbSetLogWarn" Content="WARN" IsChecked="True" GroupName="SetLog" Checked="OnSettingsChanged" Margin="0,0,14,0"/>
+                      <RadioButton x:Name="RbSetLogError" Content="ERROR" GroupName="SetLog" Checked="OnSettingsChanged"/>
+                    </StackPanel>
+                  </Grid>
+
+                  <!-- Experimental Features -->
+                  <Grid>
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="160"/>
+                      <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="是否启用实验性功能" Style="{StaticResource FieldLabel}" FontSize="12" VerticalAlignment="Center"/>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                      <RadioButton x:Name="RbSetExpNo" Content="否" IsChecked="True" GroupName="SetExp" Checked="OnSettingsChanged" Margin="0,0,16,0"/>
+                      <RadioButton x:Name="RbSetExpYes" Content="是" GroupName="SetExp" Checked="OnSettingsChanged"/>
+                    </StackPanel>
+                  </Grid>
+                </StackPanel>
+              </Border>
+
+              <Border Style="{StaticResource Card}" Padding="14,12">
+                <StackPanel>
+                  <TextBlock Text="数据目录" Style="{StaticResource SectionTitle}" FontSize="13" Margin="0,0,0,6"/>
+                  <TextBlock x:Name="TxtSettingsDataDir" Text=".dreamspiral/" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap"/>
+                </StackPanel>
+              </Border>
+            </StackPanel>
+          </ScrollViewer>
         </TabItem>
       </TabControl>
     </Grid>

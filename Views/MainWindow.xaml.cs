@@ -49,6 +49,8 @@ public partial class MainWindow : Window
     private int _liveConsecutiveFailures;
     private bool _livePollInFlight;
 
+    private AppSettings _settings = new();
+    private bool _syncingSettings;
     private string _lang = "cn";
     private string? _seedPath;
     private DateTime _lastSeedWriteUtc = DateTime.MinValue;
@@ -73,6 +75,10 @@ public partial class MainWindow : Window
 
     public MainWindow()
     {
+        _settings = AppConfigStore.Load();
+        _lang = _settings.TermLanguage;
+        App.ApplyTheme(AppConfigStore.ResolveIsDark(_settings.ThemeMode));
+
         InitializeComponent();
 
         // Clamp window gracefully to screen work area (DIPs) on smaller/high-DPI displays
@@ -86,6 +92,7 @@ public partial class MainWindow : Window
 
         _watchTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(LiveSaveReader.PollIntervalMs) };
         _watchTimer.Tick += OnWatchTick;
+        SystemEvents.UserPreferenceChanged += OnSystemPreferenceChanged;
 
         _uiReady = true;
     }
@@ -103,13 +110,20 @@ public partial class MainWindow : Window
 
     private void OnWindowLoaded(object sender, RoutedEventArgs e)
     {
+        SyncSettingsToUi();
+        TxtSettingsDataDir.Text = AppDataPaths.RootDir;
         UpdateModelGateBadge();
         RefreshWqAbilityList();
         RenderArEmptyGuide();
         if (!_data.IsLoaded)
+        {
+            AppLogger.Warn($"数据加载警告：{string.Join("; ", _data.Warnings)}");
             SetArStatus($"数据加载警告：{string.Join("; ", _data.Warnings)}", "warn");
+        }
         else
+        {
             _ = CalibrateAsync(silentIfMissing: true);
+        }
 
         BtnWatch.IsChecked = true;
         BtnMiniWindow.IsChecked = true;
@@ -139,7 +153,7 @@ public partial class MainWindow : Window
         string[] steps =
         [
             "1. 点击右上角「读档」自动读取本地存档",
-            "2. 填写目标数量或筛选词（留空 = 任意 SSR/专属；如需分别指定多词条数量，展开「高级」填精确配额）",
+            "2. 填写目标数量或筛选词（留空 = 任意 SSR/专属；填写筛选词时全部满足，支持 词条:数量，未写数量默认按目标数量计算）",
             "3. 点击「演算」，从左下角选方案，按本栏每层指引推进即可"
         ];
         foreach (var line in steps)
@@ -181,6 +195,7 @@ public partial class MainWindow : Window
 
     private void OnWindowClosing(object sender, CancelEventArgs e)
     {
+        SystemEvents.UserPreferenceChanged -= OnSystemPreferenceChanged;
         _watchTimer.Stop();
         _activeCts?.Cancel();
         if (_miniWindow != null)
@@ -260,31 +275,87 @@ public partial class MainWindow : Window
         else SetArStatus("正在停止演算…", "warn");
     }
 
-    // ─── Theme & Language ───
-    private void OnToggleTheme(object sender, RoutedEventArgs e)
+    // ─── Settings, Theme & Language ───
+    private void SyncSettingsToUi()
     {
-        bool toDark = !App.IsDark;
-        App.ApplyTheme(toDark);
-        TxtTheme.Text = toDark ? "浅色" : "深色";
-        if (IconTheme != null)
-            IconTheme.Data = (Geometry)FindResource(toDark ? "IconSun" : "IconMoon");
-        if (_selectedArPlan != null) RenderSelectedArPlan();
-        if (_wqResult is { Ok: true }) PopulateWqResults(_wqResult);
+        _syncingSettings = true;
+        try
+        {
+            RbSetPersistYes.IsChecked = _settings.PersistSettings;
+            RbSetPersistNo.IsChecked = !_settings.PersistSettings;
+
+            RbSetThemeSystem.IsChecked = _settings.ThemeMode == "system";
+            RbSetThemeDark.IsChecked = _settings.ThemeMode == "dark";
+            RbSetThemeLight.IsChecked = _settings.ThemeMode == "light";
+
+            RbSetLangCn.IsChecked = _settings.TermLanguage != "ja";
+            RbSetLangJa.IsChecked = _settings.TermLanguage == "ja";
+
+            RbSetLogDebug.IsChecked = _settings.LogLevel == "DEBUG";
+            RbSetLogInfo.IsChecked = _settings.LogLevel == "INFO";
+            RbSetLogWarn.IsChecked = _settings.LogLevel == "WARN";
+            RbSetLogError.IsChecked = _settings.LogLevel == "ERROR";
+
+            RbSetExpYes.IsChecked = _settings.EnableExperimental;
+            RbSetExpNo.IsChecked = !_settings.EnableExperimental;
+        }
+        finally
+        {
+            _syncingSettings = false;
+        }
     }
 
-    private void OnLangChanged(object sender, RoutedEventArgs e)
+    private void OnSystemPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
     {
-        if (!_uiReady) return;
-        _lang = RbLangCn.IsChecked == true ? "cn" : "ja";
-        RefreshWqAbilityList();
-        if (_arResult is { Ok: true })
+        if (e.Category != UserPreferenceCategory.General || _settings.ThemeMode != "system") return;
+        Dispatcher.BeginInvoke(() =>
         {
-            PopulateArPlans(_arResult);
-            RenderSelectedArPlan();
+            bool dark = AppConfigStore.ResolveIsDark("system");
+            if (App.IsDark != dark)
+            {
+                App.ApplyTheme(dark);
+                if (_selectedArPlan != null) RenderSelectedArPlan();
+                if (_wqResult is { Ok: true }) PopulateWqResults(_wqResult);
+            }
+        });
+    }
+
+    private void OnSettingsChanged(object sender, RoutedEventArgs e)
+    {
+        if (!_uiReady || _syncingSettings) return;
+
+        string prevLang = _lang;
+        bool prevDark = App.IsDark;
+
+        _settings.PersistSettings = RbSetPersistYes.IsChecked == true;
+        _settings.ThemeMode = RbSetThemeDark.IsChecked == true ? "dark" : (RbSetThemeLight.IsChecked == true ? "light" : "system");
+        _settings.TermLanguage = RbSetLangJa.IsChecked == true ? "ja" : "cn";
+        _settings.LogLevel = RbSetLogDebug.IsChecked == true ? "DEBUG" : (RbSetLogInfo.IsChecked == true ? "INFO" : (RbSetLogError.IsChecked == true ? "ERROR" : "WARN"));
+        _settings.EnableExperimental = RbSetExpYes.IsChecked == true;
+
+        AppConfigStore.Save(_settings);
+
+        bool nextDark = AppConfigStore.ResolveIsDark(_settings.ThemeMode);
+        if (nextDark != prevDark)
+        {
+            App.ApplyTheme(nextDark);
+            if (_selectedArPlan != null) RenderSelectedArPlan();
+            if (_wqResult is { Ok: true }) PopulateWqResults(_wqResult);
         }
-        RefreshLiveHud();
-        if (_wqResult is { Ok: true })
-            PopulateWqResults(_wqResult);
+
+        _lang = _settings.TermLanguage;
+        if (_lang != prevLang)
+        {
+            RefreshWqAbilityList();
+            if (_arResult is { Ok: true })
+            {
+                PopulateArPlans(_arResult);
+                RenderSelectedArPlan();
+            }
+            RefreshLiveHud();
+            if (_wqResult is { Ok: true })
+                PopulateWqResults(_wqResult);
+        }
     }
 
     // ─── Seed & Anchor Bar ───
@@ -510,8 +581,8 @@ public partial class MainWindow : Window
 
     private void RefreshLiveHud()
     {
-        bool showLow = ChkArShowLowRarity?.IsChecked == true;
-        var hud = _tracker.BuildHud(_lastLiveSnapshot, _clearTurns, _engine, _data, _lang, showLow);
+        var allowedRarities = GetAllowedDropRarities();
+        var hud = _tracker.BuildHud(_lastLiveSnapshot, _clearTurns, _engine, _data, _lang, allowedRarities);
         if (hud.HasSnapshot)
         {
             TxtAnchorLiveSummary.Text = string.IsNullOrWhiteSpace(hud.VitalLine)
@@ -533,7 +604,9 @@ public partial class MainWindow : Window
         }
         else if (hud.HasPlan && BtnWatch.IsChecked == true)
         {
-            inlineMsg = $"{hud.RoundTitle} · {hud.RemainingHeadline}";
+            inlineMsg = hud.PlanCompleted
+                ? hud.RoundTitle
+                : $"第 {hud.RoundIndex + 1}/{hud.TotalRounds} 轮 · {hud.RemainingHeadline}";
             inlineColor = "Accent";
         }
 
@@ -770,13 +843,8 @@ public partial class MainWindow : Window
         var pills = new[] { TgArM1, TgArM2, TgArM3, TgArM4, TgArM5 };
         if (RbArFixMult.IsChecked == true)
         {
-            bool found = false;
             foreach (var p in pills)
-            {
-                if (!found && p.IsChecked == true) found = true;
-                else p.IsChecked = false;
-            }
-            if (!found) TgArM1.IsChecked = true;
+                p.IsChecked = ReferenceEquals(p, TgArM5);
         }
         else if (RbArAutoMult.IsChecked == true)
         {
@@ -810,7 +878,17 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnArShowLowRarityChanged(object sender, RoutedEventArgs e)
+    private HashSet<string> GetAllowedDropRarities()
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        if (TgArDropR?.IsChecked == true) set.Add("R");
+        if (TgArDropSr?.IsChecked == true) set.Add("SR");
+        if (TgArDropSsr == null || TgArDropSsr.IsChecked == true) set.Add("SSR通用");
+        if (TgArDropExcl == null || TgArDropExcl.IsChecked == true) set.Add("SSR专属");
+        return set;
+    }
+
+    private void OnArDropRarityChanged(object sender, RoutedEventArgs e)
     {
         if (!_uiReady) return;
         if (_selectedArPlan != null)
@@ -829,31 +907,23 @@ public partial class MainWindow : Window
     private async void OnArRunClick(object sender, RoutedEventArgs e)
     {
         if (_isBusy) return;
-        string quota = TxtArQuota.Text.Trim();
-        bool hasQuota = !string.IsNullOrEmpty(quota);
-        if (hasQuota && RouteEngine.ParseQuotaItems(quota).Count == 0)
-        { SetArStatus("配额格式无效，请检查输入", "err"); return; }
-        int targetN = 1;
-        if (!hasQuota)
-        {
-            if (!int.TryParse(TxtArN.Text.Trim(), out targetN) || targetN <= 0)
-            { SetArStatus("目标数量必须为 ≥ 1 的整数", "err"); return; }
-        }
+        if (!int.TryParse(TxtArN.Text.Trim(), out int targetN) || targetN <= 0)
+        { SetArStatus("目标数量必须为 ≥ 1 的整数", "err"); return; }
+        string fw = TxtArFilter.Text.Trim();
+        if (!string.IsNullOrEmpty(fw) && RouteEngine.ParseQuotaItems(fw, targetN).Count == 0)
+        { SetArStatus("筛选词格式无效，请检查输入", "err"); return; }
         if (!int.TryParse(TxtArBudget.Text.Trim(), out int budget) || budget <= 0)
-        { SetArStatus("生命石上限必须为正整数", "err"); return; }
+        { SetArStatus("体力石上限必须为正整数", "err"); return; }
         if (!double.TryParse(TxtArPreNodes.Text.Trim(), out double preNodesWan) || preNodesWan < 0)
         { SetArStatus("预筛搜索数必须为 ≥ 0 的数字", "err"); return; }
         if (!double.TryParse(TxtArNodes.Text.Trim(), out double nodesWan) || nodesWan < 0)
-        { SetArStatus("精搜搜索数必须为 ≥ 0 的数字", "err"); return; }
-        bool useMap = ChkArMapConstraint.IsChecked == true;
+        { SetArStatus("兜底精搜数必须为 ≥ 0 的数字", "err"); return; }
         int preNodeBudget = preNodesWan > 0 ? (int)Math.Clamp(preNodesWan * 10000.0, 1000.0, 500_000_000.0) : 0;
         int nodeBudget = nodesWan > 0 ? (int)Math.Clamp(nodesWan * 10000.0, 1000.0, 500_000_000.0) : 0;
-        if (useMap && preNodeBudget == 0 && nodeBudget == 0)
-        { SetArStatus("预筛搜索数与精搜搜索数不能同时为 0", "err"); return; }
-        if (!useMap && nodeBudget == 0)
-        { SetArStatus("精搜搜索数必须大于 0", "err"); return; }
+        if (preNodeBudget == 0 && nodeBudget == 0)
+        { SetArStatus("预筛搜索数与兜底精搜数不能同时为 0", "err"); return; }
         var mset = GetSelectedMultipliers(TgArM1, TgArM2, TgArM3, TgArM4, TgArM5);
-        if (mset.Count == 0) { SetArStatus("请至少选择一个生命石倍率", "err"); return; }
+        if (mset.Count == 0) { SetArStatus("请至少选择一个体力石倍率", "err"); return; }
 
         var ui18 = TryReadS18FromUi();
         var ui14 = TryReadS14FromUi();
@@ -869,7 +939,6 @@ public partial class MainWindow : Window
             EncDist = inMaze ? _lastAnchor!.EncDist : null,
             NextEnc = inMaze ? _lastAnchor!.NextEnc : null,
         };
-        string fw = TxtArFilter.Text.Trim();
         int? fm = inMaze ? _arFirstM : null;
         int? fl = inMaze ? _arFirstLen : null;
 
@@ -889,34 +958,49 @@ public partial class MainWindow : Window
 
         var activeFilterItems = GetActiveFilterItems();
         var pending = new ConcurrentQueue<AutoPlanRecord>();
-        void DrainPending()
+        const int MaxDrainPerTick = 150;
+        void DrainPending(bool drainAll)
         {
             if (pending.IsEmpty) return;
+            bool detachForBulk = drainAll && pending.Count > 200;
+            object? prevSelected = detachForBulk ? DgArPlans.SelectedItem : null;
+            if (detachForBulk)
+                DgArPlans.ItemsSource = null;
+
             int minChanged = int.MaxValue;
-            using (System.Windows.Data.CollectionViewSource.GetDefaultView(_arPlanRows).DeferRefresh())
+            int drained = 0;
+            while ((drainAll || drained < MaxDrainPerTick) && pending.TryDequeue(out var pl))
             {
-                while (pending.TryDequeue(out var pl))
+                drained++;
+                int targets = CountPlanTargets(pl, activeFilterItems);
+                var row = new ArPlanRow
                 {
-                    int targets = CountPlanTargets(pl, activeFilterItems);
-                    var row = new ArPlanRow
-                    {
-                        RouteSummary = FormatSegsSummary(pl.Segs),
-                        Rounds = pl.Segs.Count,
-                        Fields = pl.Fields,
-                        Cost = pl.Cost,
-                        TargetCount = targets,
-                        Record = pl,
-                    };
-                    int pos = FindInsertPos(_arPlanRows, pl);
-                    _arPlanRows.Insert(pos, row);
-                    if (pos < minChanged) minChanged = pos;
-                }
+                    RouteSummary = FormatSegsSummary(pl.Segs),
+                    Rounds = pl.Segs.Count,
+                    Fields = pl.Fields,
+                    Cost = pl.Cost,
+                    TargetCount = targets,
+                    Record = pl,
+                };
+                int pos = FindInsertPos(_arPlanRows, pl);
+                _arPlanRows.Insert(pos, row);
+                if (pos < minChanged) minChanged = pos;
             }
+
             if (minChanged < _arPlanRows.Count)
             {
                 for (int i = minChanged; i < _arPlanRows.Count; i++)
                     _arPlanRows[i].Index = i + 1;
             }
+
+            if (detachForBulk)
+            {
+                DgArPlans.ItemsSource = _arPlanRows;
+                ApplyArPlanSort();
+                if (prevSelected != null)
+                    DgArPlans.SelectedItem = prevSelected;
+            }
+
             TxtArPlansTitle.Text = $"候选方案（{_arPlanRows.Count}）";
             if (_arPlanRows.Count > 0)
             {
@@ -927,7 +1011,7 @@ public partial class MainWindow : Window
         }
 
         var streamTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
-        streamTimer.Tick += (_, _) => DrainPending();
+        streamTimer.Tick += (_, _) => DrainPending(false);
         streamTimer.Start();
 
         _activeCts = new CancellationTokenSource();
@@ -936,12 +1020,12 @@ public partial class MainWindow : Window
         {
             if (p.Phase == "phase1")
             {
-                SetArStatus($"1D 预筛 + 2D 校验中 · 已找到 {_arPlanRows.Count} 条…", "busy");
+                SetArStatus($"一阶段 1D 预筛 + 2D 校验中 · 已找到 {_arPlanRows.Count} 条…", "busy");
             }
             else if (p.Phase == "search")
             {
-                string bestTxt = p.BestCost.HasValue ? $"当前最优 {p.BestCost} 生命石" : "搜索中";
-                SetArStatus($"演算中 · {p.Pops / 10000.0:F1}万节点 · 已找到 {_arPlanRows.Count} 条 · {bestTxt}", "busy");
+                string bestTxt = p.BestCost.HasValue ? $" · 当前最优 {p.BestCost} 体力石" : "";
+                SetArStatus($"二阶段兜底 · {p.Pops / 10000.0:F1}万节点 · 已找到 {_arPlanRows.Count} 条{bestTxt}", "busy");
             }
         });
 
@@ -949,11 +1033,11 @@ public partial class MainWindow : Window
         SetArStatus("正在演算最优路线…", "busy");
         BtnArExport.IsEnabled = false;
         bool allowFinallyDrain = true;
+        AppLogger.Info($"开始演算: targetN={targetN}, budget={budget}, fw='{fw}', pre={preNodeBudget}, fallback={nodeBudget}, inMaze={inMaze}");
         try
         {
-            var res = await Task.Run(() => useMap
-                ? _engine.AutoRoutePlan(ctx, _data.Model, targetN, fw, budget, 20, mset, nodeBudget, 0, fm, fl, prog, ct, pl => pending.Enqueue(pl), preNodeBudget, quota)
-                : _engine.AutoPlan(ui18.Value.State, ui18.Value.Idx, targetN, 14, 20, mset, budget, nodeBudget, 0, fw, prog, ct, pl => pending.Enqueue(pl), quota));
+            var res = await Task.Run(() =>
+                _engine.AutoRoutePlan(ctx, _data.Model, targetN, fw, budget, 20, mset, nodeBudget, 0, fm, fl, prog, ct, pl => pending.Enqueue(pl), preNodeBudget));
             streamTimer.Stop();
             _arResult = res;
 
@@ -963,9 +1047,11 @@ public partial class MainWindow : Window
                 while (pending.TryDequeue(out _)) { }
                 if (res.Cancelled)
                 {
+                    AppLogger.Info("演算已取消");
                     SetArStatus("已取消演算", "warn");
                     return;
                 }
+                AppLogger.Warn($"未找到可行路线: {res.Msg}");
                 _arPlanRows.Clear();
                 _selectedArPlan = null;
                 _tracker.AttachPlan(null, null, false, _clearTurns);
@@ -973,29 +1059,31 @@ public partial class MainWindow : Window
                 BtnArCopyPlan.Visibility = Visibility.Collapsed;
                 PanelArGuide.Children.Clear();
                 PanelArDrops.Children.Clear();
-                PanelArGuide.Children.Add(MakeAlertCard("未找到可行路线", $"{res.Msg}\n\n建议：调大「生命石上限」或「高级 → 搜索数」，或调整目标数量 / 筛选词。", "Warning"));
+                PanelArGuide.Children.Add(MakeAlertCard("未找到可行路线", $"{res.Msg}\n\n建议：调大「体力石上限」或「高级 → 搜索数」，或调整目标数量 / 筛选词。", "Warning"));
                 SetArStatus("未找到可行路线", "err");
                 return;
             }
 
-            DrainPending();
+            DrainPending(true);
             BtnArExport.IsEnabled = true;
             if (res.Cancelled)
             {
-                SetArStatus($"已取消 · 已保留 {res.Plans.Count} 条 · 最优 {res.Cost} 生命石 / {res.Fields} 场", "warn");
+                SetArStatus($"已取消 · 已保留 {res.Plans.Count} 条 · 最优 {res.Cost} 体力石 / {res.Fields} 场", "warn");
                 return;
             }
             string optTxt = res.Optimal ? "已搜完(最优)" : "预算内最优";
-            SetArStatus($"{optTxt} · 共 {res.Plans.Count} 条 · {res.Cost} 生命石 / {res.Fields} 场 ({res.ElapsedSeconds * 1000:F0} ms)", "ok");
+            AppLogger.Info($"演算完成: {optTxt}, plans={res.Plans.Count}, cost={res.Cost}, fields={res.Fields}, ms={res.ElapsedSeconds * 1000:F0}");
+            SetArStatus($"{optTxt} · 共 {res.Plans.Count} 条 · {res.Cost} 体力石 / {res.Fields} 场 ({res.ElapsedSeconds * 1000:F0} ms)", "ok");
         }
         catch (Exception ex)
         {
+            AppLogger.Error($"演算异常: {ex}");
             SetArStatus($"演算异常：{ex.Message}", "err");
         }
         finally
         {
             streamTimer.Stop();
-            if (allowFinallyDrain) DrainPending();
+            if (allowFinallyDrain) DrainPending(true);
             _activeCts?.Dispose();
             _activeCts = null;
             SetBusy(false);
@@ -1011,8 +1099,8 @@ public partial class MainWindow : Window
             int mid = (lo + hi) >> 1;
             var cur = rows[mid].Record;
             int cmp = pl.Cost.CompareTo(cur.Cost);
-            if (cmp == 0) cmp = cur.EndIdx.CompareTo(pl.EndIdx);
             if (cmp == 0) cmp = pl.Fields.CompareTo(cur.Fields);
+            if (cmp == 0) cmp = cur.EndIdx.CompareTo(pl.EndIdx);
             if (cmp < 0) hi = mid;
             else lo = mid + 1;
         }
@@ -1021,10 +1109,9 @@ public partial class MainWindow : Window
 
     private List<FilterItem> GetActiveFilterItems()
     {
-        var quotaItems = RouteEngine.ParseQuotaItems(TxtArQuota.Text.Trim());
-        if (quotaItems.Count > 0)
-            return quotaItems.Select(x => x.Item).ToList();
-        return RouteEngine.ParseFilterItems(TxtArFilter.Text.Trim());
+        int defN = int.TryParse(TxtArN?.Text.Trim(), out int n) && n > 0 ? n : 1;
+        var quotaItems = RouteEngine.ParseQuotaItems(TxtArFilter.Text.Trim(), defN);
+        return quotaItems.Select(x => x.Item).ToList();
     }
 
     private int CountPlanTargets(AutoPlanRecord pl, List<FilterItem> filterItems)
@@ -1157,26 +1244,18 @@ public partial class MainWindow : Window
         if (_selectedArPlan == null) return;
         var pl = _selectedArPlan;
         var fwItems = GetActiveFilterItems();
-        bool showLow = ChkArShowLowRarity.IsChecked == true;
+        var allowedRarities = GetAllowedDropRarities();
 
-        int highCount = 0;
-        int lowCount = 0;
         var visibleHits = new List<(RawHit Hit, bool IsFw)>();
-
         foreach (var h in pl.Hits)
         {
             var (_, _, _, rk) = _engine.Resolve(h.Gv, h.Fv, _lang);
             bool isFw = fwItems.Count > 0 && _engine.DropFilterOk(h, fwItems);
-            bool isHigh = rk == "SSR通用" || rk == "SSR专属" || isFw;
-            if (isHigh) highCount++;
-            else lowCount++;
-
-            if (isHigh || showLow)
+            if (allowedRarities.Contains(rk))
                 visibleHits.Add((h, isFw));
         }
 
-        TxtArDropsTitle.Text = $"目标掉落（{highCount} 项 SSR/专属）";
-        ChkArShowLowRarity.Content = lowCount > 0 ? $"显示 R/SR ({lowCount})" : "显示 R/SR";
+        TxtArDropsTitle.Text = $"目标掉落（{visibleHits.Count}/{pl.Hits.Count}）";
 
         // Filter & Swallowed Alerts (Zero @idx)
         if (pl.FwOk.Count > 0)
@@ -1197,7 +1276,7 @@ public partial class MainWindow : Window
 
         if (visibleHits.Count == 0)
         {
-            var emptyTb = new TextBlock { Text = lowCount > 0 ? "本方案无 SSR/专属掉落（可勾选右上角查看 R/SR）" : "本方案无掉落记录", FontSize = 11.5, Margin = new Thickness(2, 4, 2, 4), TextWrapping = TextWrapping.Wrap };
+            var emptyTb = new TextBlock { Text = pl.Hits.Count > 0 ? "当前稀有度筛选下无掉落（可切换右上角按钮查看其他稀有度）" : "本方案无掉落记录", FontSize = 11.5, Margin = new Thickness(2, 4, 2, 4), TextWrapping = TextWrapping.Wrap };
             emptyTb.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
             PanelArDrops.Children.Add(emptyTb);
             return;
@@ -1243,11 +1322,12 @@ public partial class MainWindow : Window
                 ? $"道中 {sg.P} 战 → 撤退"
                 : (sg.Q > 0 ? $"道中 {sg.P} 战 → BOSS → 补 {sg.Q} 战" : $"道中 {sg.P} 战 → BOSS");
 
+            bool isExitOnly = sg.Q == -1;
             var hdr = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 6) };
             var tbRound = new TextBlock { Text = $"第 {i + 1} 轮", FontWeight = FontWeights.Bold, FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
             tbRound.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimary");
             hdr.Children.Add(tbRound);
-            hdr.Children.Add(MakePill($"{sg.M} 倍生命石", "AccentHover", "AccentSoft", "AccentSoftBorder"));
+            hdr.Children.Add(MakePill($"{sg.M} 倍体力石", "AccentHover", "AccentSoft", "AccentSoftBorder"));
 
             var tbAct = new TextBlock { Text = actionSummary, FontWeight = FontWeights.SemiBold, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 8, 0) };
             tbAct.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
@@ -1255,7 +1335,9 @@ public partial class MainWindow : Window
 
             if (meta?.ExitFloor is int ef)
                 hdr.Children.Add(MakePill($"{ef}F 撤退", "TextPrimary", "BgElevated", "BorderDefault"));
-            if (prePlan is { TopupN: > 0, TopupFloor: int tf })
+            if (isExitOnly)
+                hdr.Children.Add(MakePill($"首领前共用掉落流 · 任意层打满 {sg.P} 战即撤", "SuccessText", "SuccessBg", "SuccessBorder"));
+            else if (prePlan is { TopupN: > 0, TopupFloor: int tf })
                 hdr.Children.Add(MakePill($"{tf}F 绕路补约 {prePlan.TopupN} 战", "WarningText", "WarningBg", "WarningBorder"));
             sp.Children.Add(hdr);
 
@@ -1265,7 +1347,7 @@ public partial class MainWindow : Window
                 for (int fi = 0; fi < meta.Floors.Count; fi++)
                 {
                     var fl = meta.Floors[fi];
-                    bool isTopupFloor = prePlan is { TopupN: > 0 } && prePlan.TopupFloor == fl.Floor;
+                    bool isTopupFloor = !isExitOnly && prePlan is { TopupN: > 0 } && prePlan.TopupFloor == fl.Floor;
                     bool isExitFloor = meta.ExitFloor == fl.Floor && fi == meta.Floors.Count - 1;
 
                     var rowBd = new Border
@@ -1357,14 +1439,13 @@ public partial class MainWindow : Window
         if (_selectedArPlan == null) return;
         var sb = new StringBuilder();
         var pl = _selectedArPlan;
-        var fwItems = GetActiveFilterItems();
-        sb.AppendLine($"方案：消耗 {pl.Cost} 生命石 / 共 {pl.Fields} 场");
+        var allowedRarities = GetAllowedDropRarities();
+        sb.AppendLine($"方案：消耗 {pl.Cost} 体力石 / 共 {pl.Fields} 场");
         sb.AppendLine($"路线：{FormatSegsSummary(pl.Segs)}");
         foreach (var h in pl.Hits)
         {
             var (_, nm, _, rk) = _engine.Resolve(h.Gv, h.Fv, _lang);
-            bool isFw = fwItems.Count > 0 && _engine.DropFilterOk(h, fwItems);
-            if (rk != "SSR通用" && rk != "SSR专属" && !isFw && ChkArShowLowRarity.IsChecked != true) continue;
+            if (!allowedRarities.Contains(rk)) continue;
             string loc = h.Tag is "b" or "B" or "BOSS"
                 ? $"第{h.SegIdx}轮·BOSS·编队第{h.Pos + 1}位"
                 : (h.Tag is "q" or "N后" ? $"第{h.SegIdx}轮·BOSS后第{h.Battle}场·编队第{h.Pos + 1}位" : $"第{h.SegIdx}轮·小怪第{h.Battle}场·编队第{h.Pos + 1}位");
@@ -1590,7 +1671,7 @@ public partial class MainWindow : Window
             };
         }
         DgWqTimeline.ItemsSource = flat;
-        SetWqStatus($"共 {flat.Count} 处 · 每生命石约推进 {res.AvgNet:F0} 抽 ({res.ElapsedSeconds * 1000:F0} ms)", "muted");
+        SetWqStatus($"共 {flat.Count} 处 · 每体力石约推进 {res.AvgNet:F0} 抽 ({res.ElapsedSeconds * 1000:F0} ms)", "muted");
 
         PanelWqGrouped.Children.Clear();
         foreach (var entry in res.Entries)
@@ -1603,7 +1684,7 @@ public partial class MainWindow : Window
             sp.Children.Add(title);
             if (entry.Hits.Count == 0)
             {
-                var none = new TextBlock { Text = "预测窗口内（20000 生命石）未出现", FontSize = 11.5 };
+                var none = new TextBlock { Text = "预测窗口内（20000 体力石）未出现", FontSize = 11.5 };
                 none.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
                 sp.Children.Add(none);
             }
@@ -1614,7 +1695,7 @@ public partial class MainWindow : Window
                     var h = entry.Hits[i];
                     var tb = new TextBlock
                     {
-                        Text = $"{i + 1}) 距当前 {h.DistDraws} 抽 · ≈{h.ApproxStamina} 生命石 · {(h.V < 100 ? "小怪/BOSS皆可" : "仅BOSS")}",
+                        Text = $"{i + 1}) 距当前 {h.DistDraws} 抽 · ≈{h.ApproxStamina} 体力石 · {(h.V < 100 ? "小怪/BOSS皆可" : "仅BOSS")}",
                         FontFamily = (FontFamily)FindResource("MonoFont"),
                         FontSize = 11.5,
                         Margin = new Thickness(0, 1.5, 0, 1.5),
@@ -1652,7 +1733,7 @@ public partial class MainWindow : Window
         if (dlg.ShowDialog(this) == true)
         {
             var sb = new StringBuilder();
-            sb.AppendLine("序号,潜在特性,稀有度,距当前抽数,预计生命石,判定率");
+            sb.AppendLine("序号,潜在特性,稀有度,距当前抽数,预计体力石,判定率");
             foreach (var r in rows)
                 sb.AppendLine($"{r.Order},{CsvEscape(r.AbilityName)},{CsvEscape(r.RankDisplay)},{r.DistDraws},{r.ApproxStamina},{CsvEscape(r.RateHint)}");
             File.WriteAllText(dlg.FileName, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));

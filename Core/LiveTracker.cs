@@ -609,7 +609,7 @@ public sealed class LiveTrackerSession
         return null;
     }
 
-    public LiveHudState BuildHud(LiveSnapshot? snap, int turns, RouteEngine engine, GameData data, string lang = "cn", bool showLowRarity = false)
+    public LiveHudState BuildHud(LiveSnapshot? snap, int turns, RouteEngine engine, GameData data, string lang = "cn", IReadOnlySet<string>? allowedRarities = null)
     {
         if (snap == null)
         {
@@ -617,7 +617,7 @@ public sealed class LiveTrackerSession
             {
                 HasSnapshot = false,
                 HasPlan = Plan != null && Plan.Segs.Count > 0,
-                AnchorLine = "尚未读取到本地存档",
+                AnchorLine = "尚未读取存档",
                 RemainingHeadline = "点击「读档」或开启「实时追踪」",
             };
         }
@@ -626,16 +626,16 @@ public sealed class LiveTrackerSession
         int curBossFloor = CurrentBossFloor();
         int vital = BossEnergyAdvisor.VitalBattles(a.InMaze, snap.Energy, snap.MinHpPermille, turns);
         int hardCap = BossEnergyAdvisor.RemainingHardCap(a, snap.Wins, snap.Energy, snap.MinHpPermille, turns, curBossFloor);
-        string floorTxt = a.InMaze ? $"{a.FieldNum}F（迷宫内）" : $"{(a.FieldNum > 0 ? a.FieldNum : 51)}F（迷宫外）";
+        string floorTxt = a.InMaze ? $"{a.FieldNum}F（迷宫内）" : "迷宫外";
         string rateTxt = a.InMaze && snap.Rate > 0 ? $" · {snap.Rate}x" : "";
-        string encTxt = a.EncDist.HasValue
+        string encTxt = a.InMaze && a.EncDist.HasValue
             ? $" · 暗雷 {a.EncDist.Value:F0}/{(a.NextEnc.HasValue ? a.NextEnc.Value.ToString("F0") : "—")}"
             : "";
         string enTxt = a.InMaze && snap.Energy >= 0 ? $"能量 {snap.Energy}" : "能量 —";
         string hpTxt = snap.MinHpPermille >= 0 ? $"最低HP {snap.MinHpPermille / 10.0:F0}%" : "最低HP —";
         string vitalTxt = a.InMaze
-            ? $"{enTxt} · {hpTxt} · {turns}T 余量约 {vital} 战（本轮上限剩 {hardCap} 战）"
-            : $"{hpTxt} · {turns}T 单轮预计上限 {BossEnergyAdvisor.RoundCap(turns)} 战";
+            ? $"{enTxt} · {hpTxt} · {turns}T 余量约 {vital} 战（本轮上限剩 {hardCap}）"
+            : $"{hpTxt} · {turns}T 单轮上限 {BossEnergyAdvisor.RoundCap(turns)} 战";
 
         if (Plan == null || Plan.Segs.Count == 0)
         {
@@ -696,14 +696,14 @@ public sealed class LiveTrackerSession
 
         if (!a.InMaze)
         {
-            remainingHeadline = $"请以 {seg.M} 倍生命石进迷宫（目标 {segSummary}）";
+            remainingHeadline = $"以 {seg.M} 倍体力石入场";
             remainingPlanned = seg.P + Math.Max(0, seg.Q) + (seg.Q >= 0 ? 1 : 0);
         }
         else if (seg.Q == -1)
         {
             int rem = Math.Max(0, seg.P - deltaFights);
             remainingPlanned = rem;
-            remainingHeadline = rem > 0 ? $"剩余 {rem} 战后撤退（已打 {deltaFights}/{seg.P}）" : "已打满本轮场次，可直接撤退";
+            remainingHeadline = rem > 0 ? $"再打 {rem} 战撤退（{deltaFights}/{seg.P}）" : "已打满，可直接撤退";
         }
         else
         {
@@ -715,13 +715,13 @@ public sealed class LiveTrackerSession
                 if (remPre > 0)
                 {
                     remainingPlanned = remPre + 1 + seg.Q;
-                    remainingHeadline = $"道中剩余 {remPre} 战 → {bossFloor}F BOSS（已打 {deltaFights}/{seg.P}）";
+                    remainingHeadline = $"道中剩 {remPre} 战 → {bossFloor}F 首领（{deltaFights}/{seg.P}）";
                 }
                 else
                 {
                     nextIsBoss = true;
                     remainingPlanned = 1 + seg.Q;
-                    remainingHeadline = a.FieldNum == bossFloor ? $"已到 {bossFloor}F：直接打 BOSS" : $"道中已够，直奔 {bossFloor}F 打 BOSS";
+                    remainingHeadline = a.FieldNum == bossFloor ? $"已到 {bossFloor}F：直接打首领" : $"道中已满，直奔 {bossFloor}F 打首领";
                 }
             }
             else
@@ -729,7 +729,7 @@ public sealed class LiveTrackerSession
                 int postDone = Math.Max(0, deltaFights - seg.P);
                 int remPost = Math.Max(0, seg.Q - postDone);
                 remainingPlanned = remPost;
-                remainingHeadline = remPost > 0 ? $"首领已过 · 后置剩余 {remPost} 战" : "本轮已全部打完，可撤退";
+                remainingHeadline = remPost > 0 ? $"首领已过 · 后置剩 {remPost} 战" : "本轮已完成，可撤退";
             }
         }
 
@@ -759,7 +759,7 @@ public sealed class LiveTrackerSession
         }
 
         bool curBossDone = a.InMaze && seg.Q >= 0 && (a.FieldNum > segBossFloor || (a.FieldNum == segBossFloor && snap.Wins > 0));
-        var nextDrops = FindNextDrops(Plan, RoundIndex + 1, a.InMaze, deltaFights, seg.P, curBossDone, engine, lang, showLowRarity);
+        var nextDrops = FindNextDrops(Plan, RoundIndex + 1, a.InMaze, deltaFights, seg.P, curBossDone, engine, lang, allowedRarities);
 
         string? drift = DetectDrift(RoundBaseFights, RoundOriginFloor, snap, meta, seg);
         BossTip? bossTip = seg.Q >= 0 ? Advisor.EvaluateBossTip(snap, Math.Max(0, seg.Q), turns, segBossFloor) : null;
@@ -802,7 +802,7 @@ public sealed class LiveTrackerSession
         bool bossDone,
         RouteEngine engine,
         string lang,
-        bool showLowRarity)
+        IReadOnlySet<string>? allowedRarities)
     {
         static int PhaseRank(string tag) => tag switch
         {
@@ -817,8 +817,10 @@ public sealed class LiveTrackerSession
         foreach (var h in plan.Hits)
         {
             var (_, nm, _, rk) = engine.Resolve(h.Gv, h.Fv, lang);
-            bool isSsr = rk == "SSR通用" || rk == "SSR专属";
-            if (!isSsr && !showLowRarity) continue;
+            bool allowed = allowedRarities != null
+                ? allowedRarities.Contains(rk)
+                : (rk == "SSR通用" || rk == "SSR专属");
+            if (!allowed) continue;
 
             if (h.SegIdx < currentRound1) continue;
             if (h.SegIdx == currentRound1 && inMaze)
@@ -942,7 +944,7 @@ public sealed class LiveTrackerSession
             var (cap, capKind) = engine.FloorCap(f);
             if (cap.HasValue)
                 parts.Add($"上限 {cap} 战({capKind})");
-            if (plan.TopupFloor == f.Floor && plan.TopupN > 0)
+            if (meta.Kind != "exit_only" && plan.TopupFloor == f.Floor && plan.TopupN > 0)
                 parts.Add($"本层绕路补约 {plan.TopupN} 战");
             if (f.Floor > bossFloor && seg.Q > 0)
                 parts.Add($"BOSS 后补足 {seg.Q} 战");
@@ -951,7 +953,7 @@ public sealed class LiveTrackerSession
         }
 
         if (meta.Kind == "exit_only" && meta.ExitFloor == f.Floor)
-            parts.Add("本层撤退");
+            parts.Add("打满即撤（首领前任意层均可凑满）");
 
         return $"{f.Floor}F {typeCn} · {string.Join(" · ", parts)}";
     }

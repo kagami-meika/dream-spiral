@@ -4,6 +4,7 @@ dist/
 dist-standalone/
 dist_standalone/
 seeds_log/
+publish/
 .vs/
 .vscode/
 *.user

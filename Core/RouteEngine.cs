@@ -227,10 +227,11 @@ public sealed class RouteEngine
         return items;
     }
 
-    public static List<(FilterItem Item, int Req)> ParseQuotaItems(string? quotaSpec)
+    public static List<(FilterItem Item, int Req)> ParseQuotaItems(string? quotaSpec, int defaultCount = 1)
     {
         var result = new List<(FilterItem, int)>();
         if (string.IsNullOrWhiteSpace(quotaSpec)) return result;
+        int defReq = Math.Clamp(defaultCount, 1, 15);
         var parts = quotaSpec.Replace('，', ',').Replace('；', ';').Split([',', ';'], StringSplitOptions.RemoveEmptyEntries);
         foreach (var raw in parts)
         {
@@ -238,7 +239,7 @@ public sealed class RouteEngine
             string s = raw.Trim();
             if (string.IsNullOrEmpty(s)) continue;
             string wordPart = s;
-            int req = 1;
+            int req = defReq;
             int sep = s.LastIndexOfAny([':', '：', '=', '*', '×']);
             if (sep > 0 && sep < s.Length - 1)
             {
@@ -745,7 +746,9 @@ public sealed class RouteEngine
         if (floor0 > 0 && string.IsNullOrEmpty(map0))
             return new AutoRouteResult { Ok = false, Msg = "迷宫内起点但无法确定当前地图(_masterExpeditionFieldId 未映射) — 出迷宫后重试", Gated = gated, ModelConfidence = model.Confidence };
 
-        var quotaItems = ParseQuotaItems(quotaSpec);
+        var quotaItems = !string.IsNullOrWhiteSpace(quotaSpec)
+            ? ParseQuotaItems(quotaSpec, 1)
+            : ParseQuotaItems(filterWords, Math.Max(1, targetN));
         bool quotaMode = quotaItems.Count > 0;
         var fw = quotaMode ? quotaItems.Select(x => x.Item).ToList() : ParseFilterItems(filterWords);
         int fwN = fw.Count;
@@ -834,12 +837,12 @@ public sealed class RouteEngine
             for (int k = 0; k < fwN; k++)
                 if (fwIdx[k].Count < quotaReqs![k]) miss.Add($"{fw[k].DisplayText}:{quotaReqs[k]}(仅{fwIdx[k].Count}个)");
             if (miss.Count > 0)
-                return new AutoRouteResult { Ok = false, Msg = $"当前生命石上限内，配额 [{string.Join(", ", miss)}] 数量不足 — 请加大生命石上限或调整配额", Gated = gated, ModelConfidence = model.Confidence };
+                return new AutoRouteResult { Ok = false, Msg = $"当前体力石上限内，配额 [{string.Join(", ", miss)}] 数量不足 — 请加大体力石上限或调整筛选词", Gated = gated, ModelConfidence = model.Confidence };
         }
         else if (pidxTarget.Count < targetN)
         {
             string poolName = useWhitelist ? $"筛选词[{string.Join(", ", fw.Select(x => x.DisplayText))}]" : "SSR/专属";
-            return new AutoRouteResult { Ok = false, Msg = $"当前生命石上限内仅找到 {pidxTarget.Count} 个{poolName}，不足目标 {targetN} 个 — 请加大生命石上限或调整条件", Gated = gated, ModelConfidence = model.Confidence };
+            return new AutoRouteResult { Ok = false, Msg = $"当前体力石上限内仅找到 {pidxTarget.Count} 个{poolName}，不足目标 {targetN} 个 — 请加大体力石上限或调整条件", Gated = gated, ModelConfidence = model.Confidence };
         }
 
         var bossPreMemo = new ConcurrentDictionary<(int I14, int CurFloor), BossPreTemplate>();
@@ -1190,7 +1193,15 @@ public sealed class RouteEngine
         bool cancelled = false;
         int margin = collectPlans == 1 ? 0 : 2;
 
-        // Phase 1: 1D fast pre-search + instant 2D map validation to surface valid 2D routes immediately and tighten upper bound
+        static bool IsBetterPlan(int cost, int fields, int endIdx, (int Cost, int Fields, List<SegSpec> Segs, int EndIdx) cur)
+        {
+            if (cost != cur.Cost) return cost < cur.Cost;
+            if (fields != cur.Fields) return fields < cur.Fields;
+            return endIdx > cur.EndIdx;
+        }
+
+        // Phase 1 (Plan B): 1D stream18 search + stream14 2D validation
+        bool phase1Optimal = false;
         if (preNodeBudget > 0 && startF == 0 && !firstM.HasValue && !firstLen.HasValue)
         {
             progress?.Report(new SearchProgress("phase1", 0, null, null));
@@ -1203,36 +1214,37 @@ public sealed class RouteEngine
                     if (!emittedKeys.Add(SegKey(pl1d.Segs))) return;
                     var planRec = BuildPlanRecord(pl1d.Cost, pl1d.Segs);
                     foundPlans.Add(planRec);
-                    if (!best.HasValue || planRec.Cost < best.Value.Cost || (planRec.Cost == best.Value.Cost && planRec.EndIdx > best.Value.EndIdx))
+                    if (!best.HasValue || IsBetterPlan(planRec.Cost, planRec.Fields, planRec.EndIdx, best.Value))
                         best = (planRec.Cost, planRec.Fields, planRec.Segs, planRec.EndIdx);
                     onPlanFound?.Invoke(planRec);
-                }, quotaSpec, (ws, vvAll, pts));
+                }, quotaSpec, (ws, vvAll, pts), skipNextP: true);
+            pops += res1d.Pops;
+            phase1Optimal = res1d.Optimal;
             if (ct.IsCancellationRequested || res1d.Cancelled)
                 cancelled = true;
         }
 
-        // Allocate Phase 2 search tables only after Phase 1 finishes to avoid double peak memory
+        // Phase 2 (Plan B fallback): only run full 2D search when Phase 1 found 0 valid plans
+        bool runPhase2 = !cancelled && nodeBudget > 0 && foundPlans.Count == 0;
+        if (!runPhase2 && !cancelled && foundPlans.Count > 0 && phase1Optimal)
+            exact = true;
+
         const int BatchSize = 256;
         const int ParallelThreshold = 32;
-        var buckets = new List<ArNode>?[maxFields + 1];
-        var bucketHead = new int[maxFields + 1];
-        int curF = maxFields + 1;
-        if (!cancelled && nodeBudget > 0)
+        var pq = runPhase2 ? new PriorityQueue<ArNode, (int F2, int Cost, int Fields, int NegIdx)>(4096) : null;
+        if (runPhase2)
         {
             int initNeed = NeedDraws(idx0, 0, 0);
             int initHc = HcFromNeed(initNeed);
             if (initHc <= maxFields)
-            {
-                buckets[initHc] = [new ArNode(0, 0, idx0, idx14_0, startF, 0, 0, 0, null, s14_0)];
-                curF = initHc;
-            }
+                pq!.Enqueue(new ArNode(0, 0, idx0, idx14_0, startF, 0, 0, 0, null, s14_0), (initHc, 0, 0, -idx0));
         }
 
         bool useFastDom = !quotaMode && targetN <= 32 && maxFields < ushort.MaxValue;
         bool usePackedDom = useFastDom && targetN <= 3;
-        var visitedPacked = (!cancelled && nodeBudget > 0 && usePackedDom) ? new Dictionary<(int, int, bool), ulong>(4096) : null;
+        var visitedPacked = (runPhase2 && usePackedDom) ? new Dictionary<(int, int, bool), ulong>(4096) : null;
         if (visitedPacked != null) visitedPacked[(idx0, idx14_0, false)] = 0xFFFFFFFFFFFF0000UL;
-        var visitedFast = (!cancelled && nodeBudget > 0 && useFastDom && !usePackedDom) ? new Dictionary<(int, int, bool), ushort[]>(4096) : null;
+        var visitedFast = (runPhase2 && useFastDom && !usePackedDom) ? new Dictionary<(int, int, bool), ushort[]>(4096) : null;
         if (visitedFast != null)
         {
             var initArr = new ushort[targetN + 1];
@@ -1240,11 +1252,11 @@ public sealed class RouteEngine
             initArr[0] = 0;
             visitedFast[(idx0, idx14_0, false)] = initArr;
         }
-        var visited = (!cancelled && nodeBudget > 0 && !useFastDom)
+        var visited = (runPhase2 && !useFastDom)
             ? new Dictionary<(int, int, bool), List<ParetoEntry>> { [(idx0, idx14_0, false)] = [new ParetoEntry(0, 0, 0, 0, idx0)] }
             : null;
 
-        var stepCache = (!cancelled && nodeBudget > 0) ? new RoundStepCache(this, idx0, baseIdx, n1, vvAll, maskA, useWhitelist, quotaReqs) : null;
+        var stepCache = runPhase2 ? new RoundStepCache(this, idx0, baseIdx, n1, vvAll, maskA, useWhitelist, quotaReqs) : null;
         stepCache?.EnsureSlots(mset);
 
         void ExpandArNode(ArNode node, int costLimit, ArWorkerScratch sc, List<(int F2, ArNode Node)> outList)
@@ -1367,29 +1379,29 @@ public sealed class RouteEngine
         var batchOutputs = new List<(int F2, ArNode Node)>[BatchSize];
         for (int b = 0; b < BatchSize; b++) batchOutputs[b] = new List<(int, ArNode)>(32);
         var mainScratch = new ArWorkerScratch(segMax);
-        int maxDeg = Environment.ProcessorCount;
+        int maxDeg = Math.Max(1, Environment.ProcessorCount - 2);
         var parallelOpts = new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = maxDeg };
+        int phase2Pops = 0;
         int nextProgressPop = 5000;
 
-        while (!cancelled && nodeBudget > 0)
+        while (runPhase2 && !cancelled && pq!.Count > 0)
         {
-            while (curF <= maxFields && (buckets[curF] == null || bucketHead[curF] >= buckets[curF]!.Count))
-                curF++;
-            if (curF > maxFields) break;
             if (ct.IsCancellationRequested) { cancelled = true; break; }
+            pq.TryPeek(out _, out var topPrio);
+            int curF = topPrio.F2;
             if (best.HasValue && curF > best.Value.Cost + margin)
             {
                 exact = true;
                 break;
             }
 
-            var curBucket = buckets[curF]!;
-            int head = bucketHead[curF];
             batch.Clear();
             ArNode lastPopped = default;
-            while (head < curBucket.Count && batch.Count < BatchSize)
+            while (pq.Count > 0 && batch.Count < BatchSize)
             {
-                var node = curBucket[head++];
+                pq.TryPeek(out _, out var peekPrio);
+                if (peekPrio.F2 != curF) break;
+                var node = pq.Dequeue();
                 bool isGoal = quotaMode ? node.Fmk == quotaTarget : node.Got >= targetN;
                 if (isGoal)
                 {
@@ -1397,7 +1409,7 @@ public sealed class RouteEngine
                     if (!emittedKeys.Add(SegKey(matSegs))) continue;
                     var planRec = BuildPlanRecord(node.Cost, matSegs);
                     foundPlans.Add(planRec);
-                    if (!best.HasValue || (node.Cost < best.Value.Cost || (node.Cost == best.Value.Cost && node.CurIdx > best.Value.EndIdx)))
+                    if (!best.HasValue || IsBetterPlan(node.Cost, node.Fields, node.CurIdx, best.Value))
                         best = (node.Cost, node.Fields, matSegs, node.CurIdx);
                     onPlanFound?.Invoke(planRec);
                     if (best.HasValue && curF > best.Value.Cost + margin)
@@ -1411,7 +1423,8 @@ public sealed class RouteEngine
                 if (node.CurIdx > hiIdx) continue;
 
                 pops += 1;
-                if (pops > nodeBudget) { budgetExceeded = true; break; }
+                phase2Pops += 1;
+                if (phase2Pops > nodeBudget) { budgetExceeded = true; break; }
                 lastPopped = node;
 
                 if (quotaMode)
@@ -1435,12 +1448,6 @@ public sealed class RouteEngine
                     if (remCnt < targetN - node.Got) continue;
                 }
                 batch.Add(node);
-            }
-            bucketHead[curF] = head;
-            if (head >= curBucket.Count)
-            {
-                curBucket.Clear();
-                bucketHead[curF] = 0;
             }
 
             if (progress != null && pops >= nextProgressPop)
@@ -1567,14 +1574,11 @@ public sealed class RouteEngine
                         }
                     }
 
-                    var dst = buckets[f2Next];
-                    if (dst == null) { dst = new List<ArNode>(64); buckets[f2Next] = dst; }
-                    dst.Add(nextNode);
-                    if (f2Next < curF) curF = f2Next;
+                    pq!.Enqueue(nextNode, (f2Next, ncost, nextNode.Fields, -nextNode.CurIdx));
                 }
             }
         }
-        if (!cancelled && nodeBudget > 0 && !budgetExceeded && best.HasValue)
+        if (runPhase2 && !cancelled && !budgetExceeded && best.HasValue)
             exact = true;
 
         if (!best.HasValue)
@@ -1585,7 +1589,7 @@ public sealed class RouteEngine
             return new AutoRouteResult
             {
                 Ok = false,
-                Msg = $"体力预算 {maxFields} 内未找到{fwHint}路线(可加大解体力上限/调整N)",
+                Msg = $"体力石上限 {maxFields} 内未找到{fwHint}路线(可加大体力石上限/调整条件)",
                 Pops = pops,
                 Gated = gated,
                 ModelConfidence = model.Confidence,
@@ -1595,8 +1599,8 @@ public sealed class RouteEngine
 
         var orderedPlans = foundPlans
             .OrderBy(x => x.Cost)
-            .ThenByDescending(x => x.EndIdx)
-            .ThenBy(x => x.Fields);
+            .ThenBy(x => x.Fields)
+            .ThenByDescending(x => x.EndIdx);
         var plans = collectPlans > 0 ? orderedPlans.Take(collectPlans).ToList() : orderedPlans.ToList();
         var topPlan = plans[0];
         progress?.Report(new SearchProgress("done", pops, topPlan.Cost, topPlan.EndIdx));
@@ -1639,10 +1643,13 @@ public sealed class RouteEngine
         CancellationToken ct = default,
         Action<AutoPlanRecord>? onPlanFound = null,
         string? quotaSpec = null,
-        (uint[] Ws, ushort[] VvAll, List<CandidatePoint> ScanFull)? precomputed = null)
+        (uint[] Ws, ushort[] VvAll, List<CandidatePoint> ScanFull)? precomputed = null,
+        bool skipNextP = false)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        var quotaItems = ParseQuotaItems(quotaSpec);
+        var quotaItems = !string.IsNullOrWhiteSpace(quotaSpec)
+            ? ParseQuotaItems(quotaSpec, 1)
+            : ParseQuotaItems(filterWords, Math.Max(1, targetN));
         bool quotaMode = quotaItems.Count > 0;
         var fw = quotaMode ? quotaItems.Select(x => x.Item).ToList() : ParseFilterItems(filterWords);
         int fwN = fw.Count;
@@ -1708,12 +1715,12 @@ public sealed class RouteEngine
             for (int k = 0; k < fwN; k++)
                 if (fwIdx[k].Count < quotaReqs![k]) miss.Add($"{fw[k].DisplayText}:{quotaReqs[k]}(仅{fwIdx[k].Count}个)");
             if (miss.Count > 0)
-                return new AutoRouteResult { Ok = false, Msg = $"当前生命石上限内，配额 [{string.Join(", ", miss)}] 数量不足 — 请加大生命石上限或调整配额" };
+                return new AutoRouteResult { Ok = false, Msg = $"当前体力石上限内，配额 [{string.Join(", ", miss)}] 数量不足 — 请加大体力石上限或调整筛选词" };
         }
         else if (pidxTarget.Count < targetN)
         {
             string poolName = useWhitelist ? $"筛选词[{string.Join(", ", fw.Select(x => x.DisplayText))}]" : "SSR/专属";
-            return new AutoRouteResult { Ok = false, Msg = $"当前生命石上限内仅找到 {pidxTarget.Count} 个{poolName}，不足目标 {targetN} 个 — 请加大生命石上限或调整条件" };
+            return new AutoRouteResult { Ok = false, Msg = $"当前体力石上限内仅找到 {pidxTarget.Count} 个{poolName}，不足目标 {targetN} 个 — 请加大体力石上限或调整条件" };
         }
 
         var pts = scanFull;
@@ -1872,9 +1879,9 @@ public sealed class RouteEngine
                 else
                     fwOk.Add((fw[k].DisplayText, hitCounts[k] > 0));
             }
-            var nextCand = scanFull.FirstOrDefault(p => p.IsSsr && p.Jpos > er);
+            var nextCand = skipNextP ? null : scanFull.FirstOrDefault(p => p.IsSsr && p.Jpos > er);
             int? nextX = nextCand?.Jpos;
-            (int, int)? nextP = nextX.HasValue ? MinNextP(er, nextX.Value) : null;
+            (int, int)? nextP = (!skipNextP && nextX.HasValue) ? MinNextP(er, nextX.Value) : null;
 
             return new AutoPlanRecord
             {
@@ -1950,7 +1957,7 @@ public sealed class RouteEngine
             }
             if (quotaMode ? gfmk == quotaTarget : gtg >= targetN)
             {
-                if (!best.HasValue || gcost < best.Value.Cost || (gcost == best.Value.Cost && gi > best.Value.EndIdx))
+                if (!best.HasValue || gcost < best.Value.Cost || (gcost == best.Value.Cost && (gfields < best.Value.Fields || (gfields == best.Value.Fields && gi > best.Value.EndIdx))))
                     best = (gcost, gfields, gsegs, gi);
             }
         }
@@ -1959,16 +1966,11 @@ public sealed class RouteEngine
 
         const int BatchSize = 256;
         const int ParallelThreshold = 32;
-        var buckets = new List<ApNode>?[maxFields + 1];
-        var bucketHead = new int[maxFields + 1];
-        int curF = maxFields + 1;
+        var pq = new PriorityQueue<ApNode, (int F2, int Cost, int Fields, int NegIdx)>(4096);
         int startNeed = NeedDraws(idx0, 0, 0);
         int startHc = HcFromNeed(startNeed);
         if (startHc <= maxFields)
-        {
-            buckets[startHc] = [new ApNode(0, 0, idx0, 0, 0, 0, null)];
-            curF = startHc;
-        }
+            pq.Enqueue(new ApNode(0, 0, idx0, 0, 0, 0, null), (startHc, 0, 0, -idx0));
         bool useFastDom = !quotaMode && targetN <= 32 && maxFields < ushort.MaxValue;
         bool usePackedDom = useFastDom && targetN <= 3;
         var visitedPacked = usePackedDom ? new Dictionary<(int, bool), ulong>(4096) : null;
@@ -2069,30 +2071,29 @@ public sealed class RouteEngine
         var batchOutputs = new List<(int F2, ApNode Node)>[BatchSize];
         for (int b = 0; b < BatchSize; b++) batchOutputs[b] = new List<(int, ApNode)>(32);
         var mainScratch = new ApWorkerScratch(segMax);
-        int maxDeg = Environment.ProcessorCount;
+        int maxDeg = Math.Max(1, Environment.ProcessorCount - 2);
         var parallelOpts = new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = maxDeg };
         int nextProgressPop = 10000;
 
-        while (!cancelled && popBudget > 0)
+        while (!cancelled && popBudget > 0 && pq.Count > 0)
         {
-            while (curF <= maxFields && (buckets[curF] == null || bucketHead[curF] >= buckets[curF]!.Count))
-                curF++;
-            if (curF > maxFields) break;
             if (ct.IsCancellationRequested) { cancelled = true; break; }
+            pq.TryPeek(out _, out var topPrio);
+            int curF = topPrio.F2;
             if (best.HasValue && curF > best.Value.Cost + margin) { exact = true; break; }
 
-            var curBucket = buckets[curF]!;
-            int head = bucketHead[curF];
             batch.Clear();
             ApNode lastPopped = default;
-            while (head < curBucket.Count && batch.Count < BatchSize)
+            while (pq.Count > 0 && batch.Count < BatchSize)
             {
-                var node = curBucket[head++];
+                pq.TryPeek(out _, out var peekPrio);
+                if (peekPrio.F2 != curF) break;
+                var node = pq.Dequeue();
                 bool isGoal = quotaMode ? node.Fmk == quotaTarget : node.Got >= targetN;
                 if (isGoal)
                 {
                     var matSegs = SegLink.Materialize(node.Segs);
-                    if (!best.HasValue || node.Cost < best.Value.Cost || (node.Cost == best.Value.Cost && node.CurIdx > best.Value.EndIdx))
+                    if (!best.HasValue || node.Cost < best.Value.Cost || (node.Cost == best.Value.Cost && (node.Fields < best.Value.Fields || (node.Fields == best.Value.Fields && node.CurIdx > best.Value.EndIdx))))
                         best = (node.Cost, node.Fields, matSegs, node.CurIdx);
                     var planRec = BuildApPlanRecord(node.Cost, node.Fields, matSegs);
                     foundPlans.Add(planRec);
@@ -2126,12 +2127,6 @@ public sealed class RouteEngine
                     if (pidxTarget.Count - BisectRight(pidxTarget, node.CurIdx) < targetN - node.Got) continue;
                 }
                 batch.Add(node);
-            }
-            bucketHead[curF] = head;
-            if (head >= curBucket.Count)
-            {
-                curBucket.Clear();
-                bucketHead[curF] = 0;
             }
 
             if (progress != null && pops >= nextProgressPop)
@@ -2258,10 +2253,7 @@ public sealed class RouteEngine
                         }
                     }
 
-                    var dst = buckets[f2Next];
-                    if (dst == null) { dst = new List<ApNode>(64); buckets[f2Next] = dst; }
-                    dst.Add(nextNode);
-                    if (f2Next < curF) curF = f2Next;
+                    pq.Enqueue(nextNode, (f2Next, ncost, nextNode.Fields, -nextNode.CurIdx));
                 }
             }
         }
@@ -2281,17 +2273,17 @@ public sealed class RouteEngine
         if (!best.HasValue)
         {
             string msg = quotaMode
-                ? $"生命石上限 {maxFields} 内未找到满足精确配额[{string.Join(", ", Enumerable.Range(0, fwN).Select(k => $"{fw[k].DisplayText}:{quotaReqs![k]}"))}]的路线"
+                ? $"体力石上限 {maxFields} 内未找到满足筛选配额[{string.Join(", ", Enumerable.Range(0, fwN).Select(k => $"{fw[k].DisplayText}:{quotaReqs![k]}"))}]的路线"
                 : (useWhitelist
-                    ? $"生命石上限 {maxFields} 内未找到 {targetN} 个命中[{string.Join(", ", fw.Select(x => x.DisplayText))}]的路线"
-                    : $"生命石上限 {maxFields} 内未找到 {targetN} 个 SSR/专属（可加大预算）");
+                    ? $"体力石上限 {maxFields} 内未找到 {targetN} 个命中[{string.Join(", ", fw.Select(x => x.DisplayText))}]的路线"
+                    : $"体力石上限 {maxFields} 内未找到 {targetN} 个 SSR/专属（可加大预算）");
             return new AutoRouteResult { Ok = false, Msg = msg, Pops = pops, ElapsedSeconds = sw.Elapsed.TotalSeconds };
         }
 
         var sortedPlans = foundPlans
             .OrderBy(p => p.Cost)
-            .ThenByDescending(p => p.EndIdx)
             .ThenBy(p => p.Fields)
+            .ThenByDescending(p => p.EndIdx)
             .ToList();
         var plans = collectPlans > 0 ? sortedPlans.Take(collectPlans).ToList() : sortedPlans;
 
