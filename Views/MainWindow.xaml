@@ -609,6 +609,12 @@
                       <RadioButton x:Name="RbSetExpYes" Content="是" GroupName="SetExp" Checked="OnSettingsChanged"/>
                     </StackPanel>
                   </Grid>
+
+                  <StackPanel x:Name="PanelExpOptions" Visibility="Collapsed" Margin="160,10,0,0">
+                    <CheckBox x:Name="ChkExpPauseSsr" Content="SSR / 专属掉落前自动暂停 (R)" IsChecked="True" Checked="OnSettingsChanged" Unchecked="OnSettingsChanged" Margin="0,0,0,6"/>
+                    <CheckBox x:Name="ChkExpPauseDetour" Content="绕路补战层自动暂停 (R)" IsChecked="True" Checked="OnSettingsChanged" Unchecked="OnSettingsChanged" Margin="0,0,0,6"/>
+                    <CheckBox x:Name="ChkExpPauseExit" Content="达到撤退条件时自动暂停 (R)" IsChecked="True" Checked="OnSettingsChanged" Unchecked="OnSettingsChanged"/>
+                  </StackPanel>
                 </StackPanel>
               </Border>
 

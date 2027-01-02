@@ -746,16 +746,17 @@ public sealed class LiveTrackerSession
             }
             var (aEff, bEff) = EncounterBudget.RangeParams(data.Model, ["Normal"]);
             double? remEnc = (a.InMaze && a.NextEnc.HasValue && a.EncDist.HasValue) ? Math.Max(0.0, a.NextEnc.Value - a.EncDist.Value) : null;
+            int baseDone = a.InMaze ? deltaFights : 0;
             int remP = a.InMaze ? Math.Max(0, seg.P - deltaFights) : seg.P;
             var plan2d = engine.ComputeFloorBattlePlan(preFl, remP, aEff, bEff, remEnc);
             int targetFloor = a.InMaze ? a.FieldNum : 51;
             var curFi = meta.Floors.FirstOrDefault(f => f.Floor == targetFloor);
             if (curFi != null)
-                curAction = DescribeFloor(curFi, meta, seg, plan2d, engine, data, lang);
+                curAction = DescribeFloor(curFi, meta, seg, plan2d, baseDone, a.InMaze, engine, data, lang);
 
             var nextFi = meta.Floors.FirstOrDefault(f => f.Floor == targetFloor + 1);
             if (nextFi != null)
-                nextHint = "下层 " + DescribeFloor(nextFi, meta, seg, plan2d, engine, data, lang);
+                nextHint = "下层 " + DescribeFloor(nextFi, meta, seg, plan2d, baseDone, a.InMaze, engine, data, lang);
         }
 
         bool curBossDone = a.InMaze && seg.Q >= 0 && (a.FieldNum > segBossFloor || (a.FieldNum == segBossFloor && snap.Wins > 0));
@@ -913,6 +914,8 @@ public sealed class LiveTrackerSession
         SegmentMapMeta meta,
         SegSpec seg,
         FloorBattlePlan plan,
+        int baseDone,
+        bool inMaze,
         RouteEngine engine,
         GameData data,
         string lang)
@@ -930,6 +933,9 @@ public sealed class LiveTrackerSession
         }
 
         int bossFloor = meta.Floors.FirstOrDefault(x => x.Type == "Boss")?.Floor ?? 55;
+        var row = plan.Rows.FirstOrDefault(r => r.Floor == f.Floor);
+        bool isDetourPause = meta.Kind != "exit_only" && f.Floor < bossFloor && plan.TopupN > 0 && plan.DetourPauseFloors.Contains(f.Floor);
+
         if (norm == "Boss")
         {
             parts.Add(seg.Q > 0 ? $"打 BOSS 后继续 {bossFloor + 1}F+" : "打 BOSS 后撤退");
@@ -938,14 +944,36 @@ public sealed class LiveTrackerSession
         {
             var (sOn, sTot) = data.SymbolsOf(f.Map);
             parts.Add(sTot > 0 ? $"怪屋无暗雷（最少 {sOn} 战 / 最多 {sTot} 战）" : "怪屋无暗雷");
+            if (meta.Kind != "exit_only" && plan.TopupFloor.HasValue && f.Floor > plan.TopupFloor.Value && f.Floor < bossFloor && row != null)
+            {
+                int cLo = baseDone + row.TargetLo;
+                int cHi = baseDone + row.TargetHi;
+                string rng = cLo == cHi ? $"{cHi}" : $"{cLo}~{cHi}";
+                parts.Add($"本层补到 {rng} 战");
+            }
         }
         else
         {
             var (cap, capKind) = engine.FloorCap(f);
             if (cap.HasValue)
                 parts.Add($"上限 {cap} 战({capKind})");
-            if (meta.Kind != "exit_only" && plan.TopupFloor == f.Floor && plan.TopupN > 0)
-                parts.Add($"本层绕路补约 {plan.TopupN} 战");
+            if (isDetourPause && row != null)
+            {
+                int cLo = baseDone + row.TargetLo;
+                int cHi = baseDone + row.TargetHi;
+                string rng = cLo == cHi ? $"{cHi}" : $"{cLo}~{cHi}";
+                if (plan.TopupFloor == f.Floor)
+                {
+                    int est = row.ExpTopup > 0 ? row.ExpTopup : plan.TopupN;
+                    parts.Add(inMaze && row.TargetLo == 0
+                        ? $"本层补到 {rng} 战（已达下限）"
+                        : $"本层补到 {rng} 战（预计补约 {est} 战）");
+                }
+                else
+                {
+                    parts.Add($"本层补到 {rng} 战");
+                }
+            }
             if (f.Floor > bossFloor && seg.Q > 0)
                 parts.Add($"BOSS 后补足 {seg.Q} 战");
             if (parts.Count == 0)

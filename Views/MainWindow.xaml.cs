@@ -33,6 +33,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _watchTimer;
     private readonly ObservableCollection<ArPlanRow> _arPlanRows = [];
     private readonly LiveTrackerSession _tracker = new();
+    private readonly AutoPauseService _autoPause = new();
 
     private MiniTrackerWindow? _miniWindow;
     private int _clearTurns = 1;
@@ -42,6 +43,7 @@ public partial class MainWindow : Window
     private string? _cachedHpPath;
     private string _lastLiveStamp = "";
     private LiveSnapshot? _lastLiveSnapshot;
+    private LiveHudState? _lastLiveHud;
     private LiveSnapshot? _arPlanAnchorSnapshot;
     private bool _arPlanStartedInMaze;
     private LiveSnapshot? _pendingSnap;
@@ -298,6 +300,10 @@ public partial class MainWindow : Window
 
             RbSetExpYes.IsChecked = _settings.EnableExperimental;
             RbSetExpNo.IsChecked = !_settings.EnableExperimental;
+            ChkExpPauseSsr.IsChecked = _settings.ExpPauseBeforeSsr;
+            ChkExpPauseDetour.IsChecked = _settings.ExpPauseOnDetour;
+            ChkExpPauseExit.IsChecked = _settings.ExpPauseOnExit;
+            PanelExpOptions.Visibility = _settings.EnableExperimental ? Visibility.Visible : Visibility.Collapsed;
         }
         finally
         {
@@ -332,6 +338,10 @@ public partial class MainWindow : Window
         _settings.TermLanguage = RbSetLangJa.IsChecked == true ? "ja" : "cn";
         _settings.LogLevel = RbSetLogDebug.IsChecked == true ? "DEBUG" : (RbSetLogInfo.IsChecked == true ? "INFO" : (RbSetLogError.IsChecked == true ? "ERROR" : "WARN"));
         _settings.EnableExperimental = RbSetExpYes.IsChecked == true;
+        _settings.ExpPauseBeforeSsr = ChkExpPauseSsr.IsChecked == true;
+        _settings.ExpPauseOnDetour = ChkExpPauseDetour.IsChecked == true;
+        _settings.ExpPauseOnExit = ChkExpPauseExit.IsChecked == true;
+        PanelExpOptions.Visibility = _settings.EnableExperimental ? Visibility.Visible : Visibility.Collapsed;
 
         AppConfigStore.Save(_settings);
 
@@ -454,6 +464,17 @@ public partial class MainWindow : Window
 
     private void OnWatchTick(object? sender, EventArgs e)
     {
+        if (_settings.EnableExperimental && _autoPause.HasPendingTrigger && _lastLiveHud != null)
+        {
+            string? pauseReason = _autoPause.EvaluateAndPause(
+                _settings, _lastLiveSnapshot, _lastLiveHud, _tracker.Plan, _tracker.RoundIndex, _tracker.RoundBaseFights, _engine, _data);
+            if (!string.IsNullOrEmpty(pauseReason))
+            {
+                TxtLiveAlertInline.Text = $"已自动暂停 Auto：{pauseReason}";
+                TxtLiveAlertInline.SetResourceReference(TextBlock.ForegroundProperty, "WarningText");
+                TxtLiveAlertInline.Visibility = Visibility.Visible;
+            }
+        }
         if (_isBusy || _livePollInFlight) return;
         _ = PollLiveOnceAsync(forceRead: false);
     }
@@ -583,6 +604,7 @@ public partial class MainWindow : Window
     {
         var allowedRarities = GetAllowedDropRarities();
         var hud = _tracker.BuildHud(_lastLiveSnapshot, _clearTurns, _engine, _data, _lang, allowedRarities);
+        _lastLiveHud = hud;
         if (hud.HasSnapshot)
         {
             TxtAnchorLiveSummary.Text = string.IsNullOrWhiteSpace(hud.VitalLine)
@@ -619,6 +641,18 @@ public partial class MainWindow : Window
         else
         {
             TxtLiveAlertInline.Visibility = Visibility.Collapsed;
+        }
+
+        if (BtnWatch.IsChecked == true)
+        {
+            string? pauseReason = _autoPause.EvaluateAndPause(
+                _settings, _lastLiveSnapshot, hud, _tracker.Plan, _tracker.RoundIndex, _tracker.RoundBaseFights, _engine, _data);
+            if (!string.IsNullOrEmpty(pauseReason))
+            {
+                TxtLiveAlertInline.Text = $"已自动暂停 Auto：{pauseReason}";
+                TxtLiveAlertInline.SetResourceReference(TextBlock.ForegroundProperty, "WarningText");
+                TxtLiveAlertInline.Visibility = Visibility.Visible;
+            }
         }
 
         _miniWindow?.UpdateHud(hud);
@@ -939,8 +973,16 @@ public partial class MainWindow : Window
             EncDist = inMaze ? _lastAnchor!.EncDist : null,
             NextEnc = inMaze ? _lastAnchor!.NextEnc : null,
         };
-        int? fm = inMaze ? _arFirstM : null;
+        int? fm = inMaze ? (_arFirstM ?? (_lastLiveSnapshot is { Rate: >= 1 and <= 5 } ? _lastLiveSnapshot.Rate : null)) : null;
         int? fl = inMaze ? _arFirstLen : null;
+        int? fMaxCap = null;
+        if (inMaze && !fl.HasValue && _lastLiveSnapshot != null)
+        {
+            int foughtCap = Math.Max(0, 20 - BossEnergyAdvisor.Fights(_lastLiveSnapshot.Anchor, _lastLiveSnapshot.Wins));
+            fMaxCap = _lastLiveSnapshot.Energy >= 0
+                ? Math.Min(foughtCap, BossEnergyAdvisor.VitalBattles(true, _lastLiveSnapshot.Energy, _lastLiveSnapshot.MinHpPermille, _clearTurns))
+                : foughtCap;
+        }
 
         _arPlanAnchorSnapshot = _lastLiveSnapshot;
         _arPlanStartedInMaze = inMaze;
@@ -1033,11 +1075,11 @@ public partial class MainWindow : Window
         SetArStatus("正在演算最优路线…", "busy");
         BtnArExport.IsEnabled = false;
         bool allowFinallyDrain = true;
-        AppLogger.Info($"开始演算: targetN={targetN}, budget={budget}, fw='{fw}', pre={preNodeBudget}, fallback={nodeBudget}, inMaze={inMaze}");
+        AppLogger.Info($"开始演算: targetN={targetN}, budget={budget}, fw='{fw}', pre={preNodeBudget}, fallback={nodeBudget}, inMaze={inMaze}, fm={fm}, fl={fl}, fMaxCap={fMaxCap}");
         try
         {
             var res = await Task.Run(() =>
-                _engine.AutoRoutePlan(ctx, _data.Model, targetN, fw, budget, 20, mset, nodeBudget, 0, fm, fl, prog, ct, pl => pending.Enqueue(pl), preNodeBudget));
+                _engine.AutoRoutePlan(ctx, _data.Model, targetN, fw, budget, 20, mset, nodeBudget, 0, fm, fl, prog, ct, pl => pending.Enqueue(pl), preNodeBudget, null, fMaxCap));
             streamTimer.Stop();
             _arResult = res;
 
@@ -1226,6 +1268,7 @@ public partial class MainWindow : Window
         {
             _selectedArPlan = row.Record;
             BtnArCopyPlan.Visibility = Visibility.Visible;
+            _autoPause.Reset();
             _tracker.AttachPlan(_selectedArPlan, _arPlanAnchorSnapshot ?? _lastLiveSnapshot, _arPlanStartedInMaze, _clearTurns);
             RenderSelectedArPlan();
             RefreshLiveHud();
@@ -1338,7 +1381,13 @@ public partial class MainWindow : Window
             if (isExitOnly)
                 hdr.Children.Add(MakePill($"首领前共用掉落流 · 任意层打满 {sg.P} 战即撤", "SuccessText", "SuccessBg", "SuccessBorder"));
             else if (prePlan is { TopupN: > 0, TopupFloor: int tf })
-                hdr.Children.Add(MakePill($"{tf}F 绕路补约 {prePlan.TopupN} 战", "WarningText", "WarningBg", "WarningBorder"));
+            {
+                var tfRow = prePlan.Rows.FirstOrDefault(r => r.Floor == tf);
+                string tfTxt = tfRow != null
+                    ? (tfRow.TargetLo == tfRow.TargetHi ? $"{tf}F 补到 {tfRow.TargetHi} 战" : $"{tf}F 补到 {tfRow.TargetLo}~{tfRow.TargetHi} 战")
+                    : $"{tf}F 绕路补约 {prePlan.TopupN} 战";
+                hdr.Children.Add(MakePill(tfTxt, "WarningText", "WarningBg", "WarningBorder"));
+            }
             sp.Children.Add(hdr);
 
             if (meta != null && meta.Floors.Count > 0)
@@ -1347,7 +1396,9 @@ public partial class MainWindow : Window
                 for (int fi = 0; fi < meta.Floors.Count; fi++)
                 {
                     var fl = meta.Floors[fi];
+                    var flRow = prePlan?.Rows.FirstOrDefault(r => r.Floor == fl.Floor);
                     bool isTopupFloor = !isExitOnly && prePlan is { TopupN: > 0 } && prePlan.TopupFloor == fl.Floor;
+                    bool isPostTopupPause = !isExitOnly && !passedBoss && prePlan is { TopupN: > 0 } && !isTopupFloor && prePlan.DetourPauseFloors.Contains(fl.Floor);
                     bool isExitFloor = meta.ExitFloor == fl.Floor && fi == meta.Floors.Count - 1;
 
                     var rowBd = new Border
@@ -1358,7 +1409,7 @@ public partial class MainWindow : Window
                     rowBd.SetResourceReference(Border.BorderBrushProperty, "BorderSubtle");
                     if (fl.IsFork)
                         rowBd.SetResourceReference(Border.BackgroundProperty, "MapForkBg");
-                    else if (isTopupFloor)
+                    else if (isTopupFloor || isPostTopupPause)
                         rowBd.SetResourceReference(Border.BackgroundProperty, "WarningBg");
                     else if (fl.Type == "Boss")
                         rowBd.SetResourceReference(Border.BackgroundProperty, "MapBossBg");
@@ -1408,7 +1459,23 @@ public partial class MainWindow : Window
                     }
 
                     if (isTopupFloor && prePlan != null)
-                        actions.Add($"★ 本层绕路补约 {prePlan.TopupN} 战（凑满 {sg.P} 战）");
+                    {
+                        if (flRow != null)
+                        {
+                            string rng = flRow.TargetLo == flRow.TargetHi ? $"{flRow.TargetHi}" : $"{flRow.TargetLo}~{flRow.TargetHi}";
+                            int est = flRow.ExpTopup > 0 ? flRow.ExpTopup : prePlan.TopupN;
+                            actions.Add($"★ 本层补到 {rng} 战（预计补约 {est} 战）");
+                        }
+                        else
+                        {
+                            actions.Add($"★ 本层绕路补约 {prePlan.TopupN} 战（凑满 {sg.P} 战）");
+                        }
+                    }
+                    else if (!isExitOnly && !passedBoss && prePlan is { TopupN: > 0, TopupFloor: int tf2 } && fl.Floor > tf2 && fl.Type != "Boss" && flRow != null)
+                    {
+                        string rng = flRow.TargetLo == flRow.TargetHi ? $"{flRow.TargetHi}" : $"{flRow.TargetLo}~{flRow.TargetHi}";
+                        actions.Add(isPostTopupPause ? $"★ 本层补到 {rng} 战" : $"本层补到 {rng} 战");
+                    }
 
                     if (isExitFloor)
                         actions.Add(fl.Type == "Boss" ? "打完撤退" : "打满后菜单撤退");
@@ -1419,7 +1486,7 @@ public partial class MainWindow : Window
                     var noteTb = new TextBlock { Text = actionText, FontSize = 11.5, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
                     string noteFg = fl.IsFork
                         ? "MapForkText"
-                        : (isTopupFloor ? "WarningText" : (fl.Type == "Boss" ? "MapBossText" : (isPlainPass ? "TextMuted" : "TextPrimary")));
+                        : ((isTopupFloor || isPostTopupPause) ? "WarningText" : (fl.Type == "Boss" ? "MapBossText" : (isPlainPass ? "TextMuted" : "TextPrimary")));
                     noteTb.SetResourceReference(TextBlock.ForegroundProperty, noteFg);
                     Grid.SetColumn(noteTb, 2);
                     frow.Children.Add(noteTb);

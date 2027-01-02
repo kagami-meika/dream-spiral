@@ -20,6 +20,9 @@ public sealed class AppSettings
     public string TermLanguage { get; set; } = "cn";  // "cn" | "ja"
     public string LogLevel { get; set; } = "WARN";    // "DEBUG" | "INFO" | "WARN" | "ERROR"
     public bool EnableExperimental { get; set; } = false;
+    public bool ExpPauseBeforeSsr { get; set; } = true;
+    public bool ExpPauseOnDetour { get; set; } = true;
+    public bool ExpPauseOnExit { get; set; } = true;
 }
 
 public static class AppDataPaths

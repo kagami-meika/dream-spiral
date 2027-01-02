@@ -4,7 +4,9 @@ dist/
 dist-standalone/
 dist_standalone/
 seeds_log/
+.dreamspiral/
 publish/
+publish_local/
 .vs/
 .vscode/
 *.user

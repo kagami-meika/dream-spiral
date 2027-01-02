@@ -121,12 +121,14 @@ public sealed record FloorBattleRow(
     int Floor, string Map, string Type,
     int KLo, int KExp, int KHi,
     int PreLo, int PreExp, int PreHi,
-    int CumLo, int CumExp, int CumHi);
+    int CumLo, int CumExp, int CumHi,
+    int TargetLo, int TargetHi, int ExpTopup);
 
 public sealed record FloorBattlePlan(
     List<FloorBattleRow> Rows,
     int CLo, int CExp, int CHi,
-    int? TopupFloor, int TopupN);
+    int? TopupFloor, int TopupN,
+    HashSet<int> DetourPauseFloors);
 
 public sealed class RouteEngine
 {
@@ -725,7 +727,8 @@ public sealed class RouteEngine
         CancellationToken ct = default,
         Action<AutoPlanRecord>? onPlanFound = null,
         int preNodeBudget = 0,
-        string? quotaSpec = null)
+        string? quotaSpec = null,
+        int? firstMaxBattles = null)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         model ??= _data.Model;
@@ -798,12 +801,44 @@ public sealed class RouteEngine
                 return new AutoRouteResult { Ok = false, Msg = $"首段固定参数不可行: 剩余总场数 {firstLen.Value}(含BOSS) 超出本段上限 {segMax + 1}", Gated = gated, ModelConfidence = model.Confidence };
             firstOpts.Sort((a, b) => a.P.CompareTo(b.P));
         }
-        else if (floor0 > 0 && floor0 % 5 == 0)
+        else if (floor0 > 0)
         {
-            int qMax0 = Math.Max(0, SegCap(0));
-            foreach (int m in mset)
-                for (int q = 0; q < qMax0; q++)
-                    firstOpts.Add(new SegSpec(0, q, m));
+            int maxRem = firstMaxBattles.HasValue ? Math.Min(segMax, firstMaxBattles.Value) : segMax;
+            var firstMSet = firstM.HasValue ? new[] { firstM.Value } : mset;
+            if (firstMaxBattles.HasValue && maxRem <= 0)
+                return new AutoRouteResult { Ok = false, Msg = "当前迷宫内剩余能量/场次已耗尽，请先撤退到迷宫外再演算", Gated = gated, ModelConfidence = model.Confidence };
+
+            if (floor0 % 5 == 0)
+            {
+                int qMax0 = Math.Max(0, firstMaxBattles.HasValue ? Math.Min(segMax + 1, maxRem + 1) : SegCap(0));
+                foreach (int m in firstMSet)
+                    for (int q = 0; q < qMax0; q++)
+                        firstOpts.Add(new SegSpec(0, q, m));
+            }
+            else if (firstMaxBattles.HasValue || firstM.HasValue)
+            {
+                int bossTotalCap = firstMaxBattles.HasValue
+                    ? Math.Min(segMax + 1, maxRem + (floor0 < 55 ? 1 : 0))
+                    : segMax;
+                for (int p = 0; p <= maxRem; p++)
+                {
+                    int cap = firstMaxBattles.HasValue ? bossTotalCap : SegCap(p);
+                    int qMax = Math.Max(0, cap - p);
+                    for (int q = 0; q < qMax; q++)
+                        foreach (int m in firstMSet)
+                            firstOpts.Add(new SegSpec(p, q, m));
+                }
+                for (int p = 1; p <= maxRem; p++)
+                    foreach (int m in firstMSet)
+                        firstOpts.Add(new SegSpec(p, -1, m));
+                firstOpts.Sort((a, b) =>
+                {
+                    int c = a.M.CompareTo(b.M);
+                    if (c != 0) return c;
+                    c = a.P.CompareTo(b.P);
+                    return c != 0 ? c : a.Q.CompareTo(b.Q);
+                });
+            }
         }
 
         static bool OkSeq(int prevQ, int curQ) => !(prevQ == -1 && curQ == -1);
@@ -2747,14 +2782,15 @@ public sealed class RouteEngine
         var ksLo = Sim(b);
         var ksEx = Sim((a + b) / 2.0);
         var ksHi = Sim(a);
-        var rows = new List<FloorBattleRow>();
+        var raw = new List<(FloorInfo F, int KLo, int KExp, int KHi, int PreLo, int PreExp, int PreHi, int CumLo, int CumExp, int CumHi, int MaxCap)>(floors.Count);
         int cLo = 0, cEx = 0, cHi = 0, di = 0;
         foreach (var f in floors)
         {
             if (DarkTypesArr.Contains(GameData.NormType(f.Type)))
             {
                 int kLo = ksLo[di], kEx = ksEx[di], kHi = ksHi[di];
-                rows.Add(new FloorBattleRow(f.Floor, f.Map, f.Type, kLo, kEx, kHi, cLo, cEx, cHi, cLo + kLo, cEx + kEx, cHi + kHi));
+                int maxCap = FloorCap(f).Cap ?? p;
+                raw.Add((f, kLo, kEx, kHi, cLo, cEx, cHi, cLo + kLo, cEx + kEx, cHi + kHi, maxCap));
                 cLo += kLo; cEx += kEx; cHi += kHi;
                 di += 1;
             }
@@ -2762,21 +2798,48 @@ public sealed class RouteEngine
             {
                 var (sOn, sTot) = _data.SymbolsOf(f.Map);
                 int sHi = sTot > 0 ? sTot : sOn;
-                rows.Add(new FloorBattleRow(f.Floor, f.Map, f.Type, sOn, sOn, sHi, cLo, cEx, cHi, cLo + sOn, cEx + sOn, cHi + sHi));
+                raw.Add((f, sOn, sOn, sHi, cLo, cEx, cHi, cLo + sOn, cEx + sOn, cHi + sHi, sHi));
                 cLo += sOn; cEx += sOn; cHi += sHi;
             }
             else
             {
-                rows.Add(new FloorBattleRow(f.Floor, f.Map, f.Type, 0, 0, 0, cLo, cEx, cHi, cLo, cEx, cHi));
+                raw.Add((f, 0, 0, 0, cLo, cEx, cHi, cLo, cEx, cHi, 0));
             }
         }
+
         var uncappedDarkFloors = floors.Where(f => DarkTypesArr.Contains(GameData.NormType(f.Type)) && FloorCap(f).Cap is null).ToList();
         var darkFloors = floors.Where(f => DarkTypesArr.Contains(GameData.NormType(f.Type))).ToList();
         int? topupFloor = uncappedDarkFloors.Count > 0
             ? uncappedDarkFloors[^1].Floor
             : (darkFloors.Count > 0 ? darkFloors[^1].Floor : null);
-        int topupN = darkFloors.Count > 0 ? Math.Max(0, p - cLo) : 0;
-        return new FloorBattlePlan(rows, cLo, cEx, cHi, topupFloor, topupN);
+        int topupN = darkFloors.Count > 0 ? Math.Max(0, p - cEx) : 0;
+
+        var rows = new List<FloorBattleRow>(raw.Count);
+        var pauseFloors = new HashSet<int>();
+        for (int i = 0; i < raw.Count; i++)
+        {
+            int afterMin = 0;
+            int afterMax = 0;
+            for (int j = i + 1; j < raw.Count; j++)
+            {
+                afterMin += raw[j].KLo;
+                afterMax = Math.Min(p, afterMax + raw[j].MaxCap);
+            }
+            int tLo = Math.Max(0, p - afterMax);
+            int tHi = Math.Clamp(p - afterMin, tLo, p);
+            int expTopup = Math.Max(0, tHi - raw[i].CumExp);
+            var r = raw[i];
+            rows.Add(new FloorBattleRow(r.F.Floor, r.F.Map, r.F.Type, r.KLo, r.KExp, r.KHi, r.PreLo, r.PreExp, r.PreHi, r.CumLo, r.CumExp, r.CumHi, tLo, tHi, expTopup));
+
+            if (topupN > 0 && topupFloor.HasValue)
+            {
+                if (r.F.Floor == topupFloor.Value)
+                    pauseFloors.Add(r.F.Floor);
+                else if (r.F.Floor > topupFloor.Value && DarkTypesArr.Contains(GameData.NormType(r.F.Type)))
+                    pauseFloors.Add(r.F.Floor);
+            }
+        }
+        return new FloorBattlePlan(rows, cLo, cEx, cHi, topupFloor, topupN, pauseFloors);
     }
 
     public (int? Cap, string? Kind) FloorCap(FloorInfo fl)

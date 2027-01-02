@@ -15,7 +15,7 @@
     <Authors>kagami-meika</Authors>
     <Company>DreamSpiral Open Source</Company>
     <Copyright>GPL-3.0</Copyright>
-    <Description>梦幻螺旋路线搜索器 v0.3.9 — 方案 B 优先队列搜索、设置与日志体系、UI/UX 与文案全面优化</Description>
+    <Description>梦幻螺旋路线搜索器 v0.3.9 — 方案 B 优先队列搜索、设置与日志体系、绕路目标区间、迷宫内能量上限与实验性自动暂停</Description>
     <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <Optimize>true</Optimize>
